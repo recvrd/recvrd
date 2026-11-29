@@ -373,6 +373,7 @@ fn playlist_from_search(feed: &SearchFeed) -> Option<Playlist> {
                 .as_ref()
                 .and_then(|about| about.episode_count)
         }),
+        links: None,
     })
 }
 
@@ -404,6 +405,7 @@ fn playlist_from_channel(requested_id: &str, channel: &ChannelResponse) -> Playl
                 .as_ref()
                 .and_then(|about| about.episode_count)
         }),
+        links: None,
     }
 }
 

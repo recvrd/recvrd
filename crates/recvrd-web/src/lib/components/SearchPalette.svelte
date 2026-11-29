@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { AppStore } from '../store.svelte';
   import type { SearchEntry } from '../types';
   import { trackMetadataFacts } from '../api';
+  import { providerDisplayName, type AppStore } from '../store.svelte';
 
   let { store }: { store: AppStore } = $props();
 
@@ -206,6 +206,20 @@
                 >
                   + queue
                 </button>
+              {:else if entry.kind === 'playlist'}
+                {#each entry.playlist.links ?? [] as link (`${link.provider}:${link.id}`)}
+                  <button
+                    class="queue"
+                    title={`Open in ${providerDisplayName(link.provider)}`}
+                    aria-label={`Also in ${providerDisplayName(link.provider)}: ${link.name}`}
+                    onclick={() => {
+                      void store.openPlaylist(link.id, link.name, link.provider);
+                      store.closeSearch();
+                    }}
+                  >
+                    Also in {providerDisplayName(link.provider)}
+                  </button>
+                {/each}
               {/if}
             </div>
           {/each}

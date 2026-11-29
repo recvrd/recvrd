@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { AppStore } from '../store.svelte';
   import { coverUrl } from '../api';
   import { playlistTitle } from '../playlist-title';
+  import { providerDisplayName, type AppStore } from '../store.svelte';
   import TrackTable from './TrackTable.svelte';
 
   let { store }: { store: AppStore } = $props();
@@ -302,6 +302,14 @@
           <button class="danger" onclick={removePlaylist}>Delete</button>
           <button onclick={() => (confirmDelete = false)}>Cancel</button>
         {:else if store.playlist}
+          {#each store.playlist.playlist.links ?? [] as link (`${link.provider}:${link.id}`)}
+            <button
+              onclick={() =>
+                store.openPlaylist(link.id, link.name, link.provider)}
+            >
+              Also in {providerDisplayName(link.provider)}
+            </button>
+          {/each}
           <button
             class="accent"
             disabled={store.playlist.tracks.length === 0}

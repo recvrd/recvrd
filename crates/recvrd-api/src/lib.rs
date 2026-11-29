@@ -213,6 +213,19 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// A link to the same playlist in another provider.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PlaylistLink {
+    /// The provider that owns the other playlist.
+    pub provider: ProviderId,
+    /// The playlist ID in that provider.
+    pub id: String,
+    /// The playlist name in that provider.
+    pub name: String,
+}
+
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -235,6 +248,9 @@ pub struct Playlist {
     /// The number of items in the channel or playlist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_count: Option<u32>,
+    /// Links to the same feed in another configured provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<PlaylistLink>>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -882,6 +898,26 @@ mod tests {
             serde_json::from_str::<UpdatePlaylistRequest>(&json).unwrap(),
             update
         );
+    }
+
+    #[test]
+    fn playlist_links_round_trip() {
+        let playlist = Playlist {
+            id: "channel".to_string(),
+            name: "Channel".to_string(),
+            links: Some(vec![PlaylistLink {
+                provider: ProviderId::Rss,
+                id: "feed".to_string(),
+                name: "Feed".to_string(),
+            }]),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&playlist).unwrap();
+        assert_eq!(serde_json::from_str::<Playlist>(&json).unwrap(), playlist);
+
+        let without_links = Playlist::default();
+        let json = serde_json::to_value(&without_links).unwrap();
+        assert!(json.get("links").is_none());
     }
 
     #[test]

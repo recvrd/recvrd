@@ -16,13 +16,13 @@ use recvrd_api::{
     HistoryEntry as ApiHistoryEntry, LocalPlaylistNameRequest, MovePlaylistTrackRequest, MusicApi,
     OfflineRequest, OkResponse, PlayNextRequest, PlayPlaylistRequest, PlayTrackRequest,
     PlaybackModeRequest, PlaybackSnapshot as ApiPlaybackSnapshot, PlaybackState, Playlist,
-    PlaylistDetail, PlaylistEditError, ProviderInfo, Queue as ApiQueue, QueueItem as ApiQueueItem,
-    QueuePosition, QueueRequest, RemoveLocalPlaylistTrackRequest, RemovePlaylistTracksRequest,
-    RemoveQueueRequest, ReorderLocalPlaylistTrackRequest, ReorderQueueRequest,
-    RepeatMode as ApiRepeatMode, RepeatRequest, RetryDownloadRequest, RssFeed, SearchResults,
-    SeekRequest, SetTrackLikeRequest, ShuffleRequest, Status, Track, TrackAudioStats, TrackDetail,
-    TrackFileStats, TrackHistoryStats, TrackPlaybackStats, TrackStats, UpdatePlaylistRequest,
-    VisualizerFrame, VolumeRequest,
+    PlaylistDetail, PlaylistEditError, PlaylistLink, ProviderInfo, Queue as ApiQueue,
+    QueueItem as ApiQueueItem, QueuePosition, QueueRequest, RemoveLocalPlaylistTrackRequest,
+    RemovePlaylistTracksRequest, RemoveQueueRequest, ReorderLocalPlaylistTrackRequest,
+    ReorderQueueRequest, RepeatMode as ApiRepeatMode, RepeatRequest, RetryDownloadRequest, RssFeed,
+    SearchResults, SeekRequest, SetTrackLikeRequest, ShuffleRequest, Status, Track,
+    TrackAudioStats, TrackDetail, TrackFileStats, TrackHistoryStats, TrackPlaybackStats,
+    TrackStats, UpdatePlaylistRequest, VisualizerFrame, VolumeRequest,
 };
 use recvrd_core::{
     AudioOutput, AudioSink, AuthState as CoreAuthState, AuthStatus, CoreEvent, EventBus,
@@ -44,6 +44,7 @@ use tokio::{
     signal,
     sync::{Mutex, mpsc::UnboundedSender},
 };
+use url::Url;
 
 use crate::{artwork::ArtworkCache, cache::CacheService, downloads::DownloadControl};
 use provider_rss::RssProvider;
@@ -372,7 +373,10 @@ async fn playlists<S: AudioSink + Send + 'static>(
         return Ok(Json(cached_playlists_as_playlists(&state, provider)));
     }
     match state.music.playlists(provider).await {
-        Ok(playlists) => Ok(Json(playlists)),
+        Ok(mut playlists) => {
+            add_external_playlist_links(&state, provider, &mut playlists);
+            Ok(Json(playlists))
+        }
         Err(error) => Err(provider_failure(&state, provider, error)),
     }
 }
@@ -382,7 +386,7 @@ fn cached_playlists_as_playlists<S: AudioSink + Send + 'static>(
     state: &AppState<S>,
     provider: ProviderId,
 ) -> Vec<Playlist> {
-    state
+    let mut playlists: Vec<Playlist> = state
         .cache
         .cached_playlists(provider)
         .into_iter()
@@ -401,9 +405,12 @@ fn cached_playlists_as_playlists<S: AudioSink + Send + 'static>(
                     .and_then(|track| track.metadata.as_ref())
                     .and_then(|metadata| metadata.feed_url.clone()),
                 item_count: Some(group.tracks.len() as u32),
+                links: None,
             }
         })
-        .collect()
+        .collect();
+    add_external_playlist_links(state, provider, &mut playlists);
+    playlists
 }
 
 /// Find one cached playlist and return it with its tracks.
@@ -412,39 +419,102 @@ fn cached_playlist_detail<S: AudioSink + Send + 'static>(
     provider: ProviderId,
     id: &str,
 ) -> Option<PlaylistDetail> {
-    state
+    let group = state
         .cache
         .cached_playlists(provider)
         .into_iter()
-        .find(|group| group.id == id)
-        .map(|group| {
-            let first = group.tracks.first();
-            PlaylistDetail {
-                playlist: Playlist {
-                    id: group.id,
-                    name: group.name,
-                    subtitle: String::new(),
-                    image_url: first
-                        .and_then(|track| track.metadata.as_ref())
-                        .and_then(|metadata| metadata.image_url.clone()),
-                    author: None,
-                    description: None,
-                    feed_url: first
-                        .and_then(|track| track.metadata.as_ref())
-                        .and_then(|metadata| metadata.feed_url.clone()),
-                    item_count: Some(group.tracks.len() as u32),
-                },
-                tracks: group
-                    .tracks
-                    .iter()
-                    .map(|track| {
-                        let mut track = api_track(track);
-                        track.cached = true;
-                        track
-                    })
-                    .collect(),
-            }
+        .find(|group| group.id == id)?;
+    let first = group.tracks.first();
+    let mut detail = PlaylistDetail {
+        playlist: Playlist {
+            id: group.id,
+            name: group.name,
+            subtitle: String::new(),
+            image_url: first
+                .and_then(|track| track.metadata.as_ref())
+                .and_then(|metadata| metadata.image_url.clone()),
+            author: None,
+            description: None,
+            feed_url: first
+                .and_then(|track| track.metadata.as_ref())
+                .and_then(|metadata| metadata.feed_url.clone()),
+            item_count: Some(group.tracks.len() as u32),
+            links: None,
+        },
+        tracks: group
+            .tracks
+            .iter()
+            .map(|track| {
+                let mut track = api_track(track);
+                track.cached = true;
+                track
+            })
+            .collect(),
+    };
+    add_external_playlist_links(state, provider, std::slice::from_mut(&mut detail.playlist));
+    Some(detail)
+}
+
+/// Add a link to the RSS copy of each matching playlist.
+fn add_external_playlist_links<S: AudioSink + Send + 'static>(
+    state: &AppState<S>,
+    provider: ProviderId,
+    playlists: &mut [Playlist],
+) {
+    if provider == ProviderId::Rss {
+        return;
+    }
+    let feeds = state.rss.feeds();
+    for playlist in playlists {
+        let Some(feed_url) = playlist.feed_url.as_deref() else {
+            continue;
+        };
+        let Some(link) = rss_link_for(&feeds, feed_url) else {
+            continue;
+        };
+        let links = playlist.links.get_or_insert_with(Vec::new);
+        if !links
+            .iter()
+            .any(|existing| existing.provider == link.provider && existing.id == link.id)
+        {
+            links.push(link);
+        }
+    }
+}
+
+/// Find the configured RSS feed with the same canonical URL.
+fn rss_link_for(feeds: &[RssFeed], feed_url: &str) -> Option<PlaylistLink> {
+    let wanted = canonical_feed_url(feed_url)?;
+    feeds
+        .iter()
+        .find(|feed| canonical_feed_url(&feed.url).as_deref() == Some(&wanted))
+        .map(|feed| PlaylistLink {
+            provider: ProviderId::Rss,
+            id: feed.id.clone(),
+            name: if feed.title.is_empty() {
+                feed.url.clone()
+            } else {
+                feed.title.clone()
+            },
         })
+}
+
+/// Normalize a feed URL for matching. Remove userinfo and the fragment.
+/// Lowercase the host and omit a default port.
+fn canonical_feed_url(value: &str) -> Option<String> {
+    let mut url = Url::parse(value.trim()).ok()?;
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_fragment(None);
+    let default_port = match url.scheme() {
+        "http" => Some(80),
+        "https" => Some(443),
+        _ => None,
+    };
+    if url.port().is_some() && url.port() == default_port {
+        let _ = url.set_port(None);
+    }
+    Some(url.to_string())
 }
 
 /// Map a provider read error. An expired session is a 401; every other
@@ -669,6 +739,7 @@ async fn playlist<S: AudioSink + Send + 'static>(
         Err(error) => return Err(provider_failure(&state, provider, error)),
     };
     state.cache.annotate_tracks(&mut detail.tracks);
+    add_external_playlist_links(&state, provider, std::slice::from_mut(&mut detail.playlist));
     Ok(Json(detail))
 }
 
@@ -951,6 +1022,7 @@ fn local_playlist_dto(summary: &LocalPlaylistSummary) -> Playlist {
         description: None,
         feed_url: None,
         item_count: Some(summary.item_count as u32),
+        links: None,
     }
 }
 
@@ -1182,7 +1254,13 @@ async fn search<S: AudioSink + Send + 'static>(
     let provider = parse_provider(query.provider, &state.providers)?;
     let cached = cached_search_results(&state, provider, &query.q);
     if state.settings.offline() && offline_uses_cached_index(provider) {
-        return Ok(Json(cached));
+        return Ok(Json(merge_cached_search_results(
+            SearchResults {
+                tracks: Vec::new(),
+                playlists: Vec::new(),
+            },
+            cached,
+        )));
     }
     let mut results = state
         .music
@@ -1190,6 +1268,7 @@ async fn search<S: AudioSink + Send + 'static>(
         .await
         .map_err(|error| ApiFailure::upstream(format!("{provider}: {error}")))?;
     state.cache.annotate_tracks(&mut results.tracks);
+    add_external_playlist_links(&state, provider, &mut results.playlists);
     Ok(Json(merge_cached_search_results(results, cached)))
 }
 
@@ -1242,12 +1321,23 @@ fn merge_cached_search_results(mut results: SearchResults, cached: SearchResults
         .iter()
         .map(|playlist| playlist.id.clone())
         .collect();
-    results.playlists.extend(
-        cached
-            .playlists
-            .into_iter()
-            .filter(|playlist| playlist_ids.insert(playlist.id.clone())),
-    );
+    let mut playlist_feeds: HashSet<String> = results
+        .playlists
+        .iter()
+        .filter_map(|playlist| playlist.feed_url.as_deref())
+        .filter_map(canonical_feed_url)
+        .collect();
+    results
+        .playlists
+        .extend(cached.playlists.into_iter().filter(|playlist| {
+            if !playlist_ids.insert(playlist.id.clone()) {
+                return false;
+            }
+            match playlist.feed_url.as_deref().and_then(canonical_feed_url) {
+                Some(feed_url) => playlist_feeds.insert(feed_url),
+                None => true,
+            }
+        }));
     results
 }
 
@@ -1880,41 +1970,44 @@ async fn cached_playlists<S: AudioSink + Send + 'static>(
     Query(query): Query<ProviderQuery>,
 ) -> Result<Json<Vec<PlaylistDetail>>, ApiFailure> {
     let provider = parse_provider(query.provider, &state.providers)?;
-    Ok(Json(
-        state
-            .cache
-            .cached_playlists(provider)
-            .into_iter()
-            .map(|group| {
-                let first = group.tracks.first();
-                PlaylistDetail {
-                    playlist: Playlist {
-                        id: group.id,
-                        name: group.name,
-                        subtitle: String::new(),
-                        image_url: first
-                            .and_then(|track| track.metadata.as_ref())
-                            .and_then(|metadata| metadata.image_url.clone()),
-                        author: None,
-                        description: None,
-                        feed_url: first
-                            .and_then(|track| track.metadata.as_ref())
-                            .and_then(|metadata| metadata.feed_url.clone()),
-                        item_count: Some(group.tracks.len() as u32),
-                    },
-                    tracks: group
-                        .tracks
-                        .iter()
-                        .map(|track| {
-                            let mut track = api_track(track);
-                            track.cached = true;
-                            track
-                        })
-                        .collect(),
-                }
-            })
-            .collect(),
-    ))
+    let mut playlists: Vec<PlaylistDetail> = state
+        .cache
+        .cached_playlists(provider)
+        .into_iter()
+        .map(|group| {
+            let first = group.tracks.first();
+            PlaylistDetail {
+                playlist: Playlist {
+                    id: group.id,
+                    name: group.name,
+                    subtitle: String::new(),
+                    image_url: first
+                        .and_then(|track| track.metadata.as_ref())
+                        .and_then(|metadata| metadata.image_url.clone()),
+                    author: None,
+                    description: None,
+                    feed_url: first
+                        .and_then(|track| track.metadata.as_ref())
+                        .and_then(|metadata| metadata.feed_url.clone()),
+                    item_count: Some(group.tracks.len() as u32),
+                    links: None,
+                },
+                tracks: group
+                    .tracks
+                    .iter()
+                    .map(|track| {
+                        let mut track = api_track(track);
+                        track.cached = true;
+                        track
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    for detail in &mut playlists {
+        add_external_playlist_links(&state, provider, std::slice::from_mut(&mut detail.playlist));
+    }
+    Ok(Json(playlists))
 }
 
 /// Delete cached files for the requested scope and reset the queue
@@ -2983,6 +3076,24 @@ mod tests {
         ))
     }
 
+    /// Build an RSS provider with one stored feed.
+    fn rss_with_feed(root: &Path, url: &str, title: &str) -> Arc<RssProvider> {
+        let path = root.join("rss-feeds.json");
+        let store = provider_rss::RssStore {
+            version: 1,
+            feeds: vec![provider_rss::StoredFeed {
+                url: url.to_string(),
+                etag: None,
+                last_modified: None,
+                title: title.to_string(),
+                last_fetched: None,
+            }],
+            episodes: Vec::new(),
+        };
+        store.save(&path).unwrap();
+        Arc::new(RssProvider::new(path))
+    }
+
     /// Build a fresh local playlist store for one test.
     fn fresh_local_playlists() -> Arc<LocalPlaylistStore> {
         static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -3028,6 +3139,16 @@ mod tests {
         downloads: Arc<dyn DownloadControl>,
         providers: Vec<ProviderId>,
     ) -> AppState<MockSink> {
+        test_state_in_with_providers_and_rss(cache_root, music, downloads, providers, fresh_rss())
+    }
+
+    fn test_state_in_with_providers_and_rss(
+        cache_root: &Path,
+        music: Arc<dyn MusicApi>,
+        downloads: Arc<dyn DownloadControl>,
+        providers: Vec<ProviderId>,
+        rss: Arc<RssProvider>,
+    ) -> AppState<MockSink> {
         let artwork = Arc::new(ArtworkCache::with_fetcher(
             cache_root.join("covers"),
             0,
@@ -3037,7 +3158,6 @@ mod tests {
             cache_root.join("downloads"),
             cache_root.join("covers"),
         ));
-        let rss = fresh_rss();
         let settings = fresh_settings();
         let service = PlaybackService::with_streams(
             MockSink,
@@ -4832,6 +4952,113 @@ mod tests {
         assert_eq!(playlists[1]["id"], "43");
         assert_eq!(playlists[1]["name"], "Channel Two");
         assert_eq!(playlists[1]["item_count"], 1);
+        server.abort();
+    }
+
+    #[test]
+    fn merge_cached_search_results_deduplicates_feed_urls() {
+        let online = Playlist {
+            id: "channel-text-id".to_string(),
+            name: "Feed".to_string(),
+            feed_url: Some("https://Example.COM:443/feed.xml#latest".to_string()),
+            ..Default::default()
+        };
+        let cached = Playlist {
+            id: "357".to_string(),
+            name: "Feed".to_string(),
+            feed_url: Some("https://example.com/feed.xml".to_string()),
+            ..Default::default()
+        };
+        let other = Playlist {
+            id: "other".to_string(),
+            name: "Other".to_string(),
+            feed_url: Some("https://example.com/other.xml".to_string()),
+            ..Default::default()
+        };
+        let merged = merge_cached_search_results(
+            SearchResults {
+                tracks: Vec::new(),
+                playlists: vec![online],
+            },
+            SearchResults {
+                tracks: Vec::new(),
+                playlists: vec![cached, other],
+            },
+        );
+        assert_eq!(merged.playlists.len(), 2);
+        assert_eq!(merged.playlists[0].id, "channel-text-id");
+        assert_eq!(merged.playlists[1].id, "other");
+    }
+
+    #[test]
+    fn canonical_feed_url_removes_userinfo_default_port_and_fragment() {
+        assert_eq!(
+            canonical_feed_url("https://user:pass@Example.COM:443/feed.xml?key=value#latest")
+                .as_deref(),
+            Some("https://example.com/feed.xml?key=value")
+        );
+    }
+
+    #[tokio::test]
+    async fn podverse_playlists_link_matching_rss_feeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let feed_url = "https://example.com/feed.xml";
+        let rss = rss_with_feed(dir.path(), feed_url, "Test Feed");
+        let playlist = Playlist {
+            id: "channel-text-id".to_string(),
+            name: "Podverse Feed".to_string(),
+            feed_url: Some("https://Example.COM:443/feed.xml#latest".to_string()),
+            ..Default::default()
+        };
+        let music = Arc::new(MockMusicApi {
+            search: Some(SearchResults {
+                tracks: Vec::new(),
+                playlists: vec![playlist.clone()],
+            }),
+            playlist_detail: Some(Ok(PlaylistDetail {
+                playlist,
+                tracks: Vec::new(),
+            })),
+            ..Default::default()
+        });
+        let state = test_state_in_with_providers_and_rss(
+            dir.path(),
+            music,
+            Arc::new(MockDownloads::default()),
+            vec![ProviderId::Rss, ProviderId::Podverse, ProviderId::Youtube],
+            rss,
+        );
+        let (base, server) = start_server(state).await;
+        let client = reqwest::Client::new();
+
+        let search: serde_json::Value = client
+            .get(format!("{base}/api/search?provider=podverse&q=feed"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let link = &search["playlists"][0]["links"][0];
+        assert_eq!(link["provider"], "rss");
+        assert_eq!(link["id"], provider_rss::feed_id(feed_url));
+        assert_eq!(link["name"], "Test Feed");
+
+        let detail: serde_json::Value = client
+            .get(format!(
+                "{base}/api/playlists/channel-text-id?provider=podverse"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(detail["playlist"]["links"][0]["provider"], "rss");
+        assert_eq!(
+            detail["playlist"]["links"][0]["id"],
+            provider_rss::feed_id(feed_url)
+        );
         server.abort();
     }
 
