@@ -1,11 +1,14 @@
 # recvrd
 
 > **v0.8.1.** `recvrd` is an A/V receiver daemon for music, podcasts, video
-> and live TV. The audio path works today; video and live TV are future work.
+> and live TV\*. The audio path works today; video and live TV are future work.
 > `recvrd` is a headless fork of
 > [ytermusic](https://github.com/ccgauche/ytermusic), adding a web UI, terminal
 > client, MPRIS and MCP. The daemon, REST/SSE API, web UI, terminal client,
 > MPRIS, MCP, playlist editing and packaging work today.
+
+\* Live TV is not implemented. See
+[#283](https://github.com/recvrd/recvrd/issues/283).
 
 [Build plan](https://sb.ser.ink/llm-wiki/concepts/recvrd-build-plan) ·
 [Roadmap](https://github.com/recvrd/recvrd/issues/25) ·
