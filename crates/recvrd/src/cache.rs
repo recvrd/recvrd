@@ -15,6 +15,7 @@ use std::{
 };
 
 use common_structs::{AUDIO_EXTENSIONS, ProviderId, TrackKey};
+use provider_rss::feed_id;
 use recvrd_api::{CacheCleanResult, CacheScope, CacheSizes};
 use recvrd_core::Track;
 
@@ -488,6 +489,17 @@ fn has_audio(key: &TrackKey, downloads_dir: &Path) -> bool {
 /// track with neither has no playlist.
 fn playlist_key(track: &Track) -> Option<(String, String)> {
     let metadata = track.metadata.as_deref();
+    if track.provider == ProviderId::Rss
+        && let Some(feed_url) = metadata
+            .and_then(|metadata| metadata.feed_url.as_deref())
+            .filter(|url| !url.is_empty())
+    {
+        let name = metadata
+            .and_then(|metadata| metadata.channel_title.clone())
+            .or_else(|| (!track.album.is_empty()).then(|| track.album.clone()))
+            .unwrap_or_else(|| feed_url.to_string());
+        return Some((feed_id(feed_url), name));
+    }
     let channel_id = metadata
         .and_then(|metadata| metadata.channel_id.as_deref())
         .filter(|id| !id.is_empty());
@@ -1115,6 +1127,27 @@ mod tests {
         let tracks = service(dir.path()).cached_tracks(ProviderId::Podverse);
         assert_eq!(tracks.len(), 5);
         assert!(tracks.iter().any(|track| track.track_id == "1005"));
+    }
+
+    #[test]
+    fn cached_rss_playlists_use_the_feed_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let feed_url = "https://example.com/feed.xml";
+        let mut track = cached_track(
+            ProviderId::Rss,
+            &"1".repeat(32),
+            "Song",
+            "Test Feed",
+            None,
+            None,
+        );
+        track.metadata.as_mut().unwrap().feed_url = Some(feed_url.to_string());
+        seed_download(dir.path(), &track, b"audio");
+
+        let playlists = service(dir.path()).cached_playlists(ProviderId::Rss);
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].id, feed_id(feed_url));
+        assert_eq!(playlists[0].name, "Test Feed");
     }
 
     #[test]
