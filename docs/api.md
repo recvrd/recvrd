@@ -86,6 +86,7 @@ prompt. A session that expires during pagination ends the load with
 | POST | `/api/local-playlists/{id}/tracks` | Add one track (`{track}`) |
 | POST | `/api/local-playlists/{id}/tracks/remove` | Remove one track (`{index}`) |
 | POST | `/api/local-playlists/{id}/tracks/reorder` | Reorder one track (`{from,to}`) |
+| POST | `/api/local-playlists/{id}/play` | Replace the queue and play the playlist |
 | GET | `/api/search?provider=...&q=...` | Track and playlist search |
 | GET | `/api/tracks/{provider}/{track_id}` | Full track detail and description |
 | GET | `/api/tracks/{provider}/{track_id}/stats` | File, audio, playback and history facts. URL queries and tokens are removed. |
@@ -608,6 +609,13 @@ full track DTO. `POST .../tracks/remove` removes one index. `POST
 Names are trimmed and limited to 150 characters. An unknown playlist returns
 404. An invalid name or index returns 400.
 
+`POST /api/local-playlists/{id}/play` replaces the queue with the playlist.
+The daemon starts the first playable track. Each track uses its provider
+playback mode. The daemon skips a track from an unconfigured provider or a
+missing local file. It logs a warning for each skipped track. In offline mode,
+it also skips uncached remote tracks. The route returns 400 when no track can
+play.
+
 ```sh
 # Create a local playlist. The response is 201 with the new Playlist.
 curl -X POST http://127.0.0.1:8080/api/local-playlists \
@@ -628,6 +636,9 @@ curl -X POST http://127.0.0.1:8080/api/local-playlists/0123456789abcdef012345678
 curl -X POST http://127.0.0.1:8080/api/local-playlists/0123456789abcdef0123456789abcdef/tracks/reorder \
   -H 'content-type: application/json' \
   -d '{"from":0,"to":1}'
+
+# Play the playlist. The response is the updated Status.
+curl -X POST http://127.0.0.1:8080/api/local-playlists/0123456789abcdef0123456789abcdef/play
 
 # Rename and delete.
 curl -X PUT http://127.0.0.1:8080/api/local-playlists/0123456789abcdef0123456789abcdef \
