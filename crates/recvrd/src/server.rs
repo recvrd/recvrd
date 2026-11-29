@@ -46,7 +46,11 @@ use tokio::{
 };
 use url::Url;
 
-use crate::{artwork::ArtworkCache, cache::CacheService, downloads::DownloadControl};
+use crate::{
+    artwork::ArtworkCache,
+    cache::{CacheService, CachedPlaylist},
+    downloads::DownloadControl,
+};
 use provider_rss::RssProvider;
 use provider_youtube::AUTH_EXPIRED_MESSAGE;
 
@@ -381,6 +385,35 @@ async fn playlists<S: AudioSink + Send + 'static>(
     }
 }
 
+/// Build the playlist metadata for one cached group.
+fn cached_playlist_dto(group: &CachedPlaylist) -> Playlist {
+    let first = group.tracks.first();
+    Playlist {
+        id: group.id.clone(),
+        name: group.name.clone(),
+        image_url: first
+            .and_then(|track| track.metadata.as_ref())
+            .and_then(|metadata| metadata.image_url.clone()),
+        feed_url: first
+            .and_then(|track| track.metadata.as_ref())
+            .and_then(|metadata| metadata.feed_url.clone()),
+        item_count: Some(group.tracks.len() as u32),
+        ..Default::default()
+    }
+}
+
+/// Build the API tracks for one cached group.
+fn cached_tracks_dto(tracks: &[recvrd_core::Track]) -> Vec<Track> {
+    tracks
+        .iter()
+        .map(|track| {
+            let mut track = api_track(track);
+            track.cached = true;
+            track
+        })
+        .collect()
+}
+
 /// Return the cached playlists for a provider as playlist metadata.
 fn cached_playlists_as_playlists<S: AudioSink + Send + 'static>(
     state: &AppState<S>,
@@ -389,25 +422,8 @@ fn cached_playlists_as_playlists<S: AudioSink + Send + 'static>(
     let mut playlists: Vec<Playlist> = state
         .cache
         .cached_playlists(provider)
-        .into_iter()
-        .map(|group| {
-            let first = group.tracks.first();
-            Playlist {
-                id: group.id,
-                name: group.name,
-                subtitle: String::new(),
-                image_url: first
-                    .and_then(|track| track.metadata.as_ref())
-                    .and_then(|metadata| metadata.image_url.clone()),
-                author: None,
-                description: None,
-                feed_url: first
-                    .and_then(|track| track.metadata.as_ref())
-                    .and_then(|metadata| metadata.feed_url.clone()),
-                item_count: Some(group.tracks.len() as u32),
-                links: None,
-            }
-        })
+        .iter()
+        .map(cached_playlist_dto)
         .collect();
     add_external_playlist_links(state, provider, &mut playlists);
     playlists
@@ -424,35 +440,23 @@ fn cached_playlist_detail<S: AudioSink + Send + 'static>(
         .cached_playlists(provider)
         .into_iter()
         .find(|group| group.id == id || (provider == ProviderId::Rss && group.name == id))?;
-    let first = group.tracks.first();
-    let mut detail = PlaylistDetail {
-        playlist: Playlist {
-            id: group.id,
-            name: group.name,
-            subtitle: String::new(),
-            image_url: first
-                .and_then(|track| track.metadata.as_ref())
-                .and_then(|metadata| metadata.image_url.clone()),
-            author: None,
-            description: None,
-            feed_url: first
-                .and_then(|track| track.metadata.as_ref())
-                .and_then(|metadata| metadata.feed_url.clone()),
-            item_count: Some(group.tracks.len() as u32),
-            links: None,
-        },
-        tracks: group
-            .tracks
-            .iter()
-            .map(|track| {
-                let mut track = api_track(track);
-                track.cached = true;
-                track
-            })
-            .collect(),
-    };
-    add_external_playlist_links(state, provider, std::slice::from_mut(&mut detail.playlist));
-    Some(detail)
+    let mut playlist = cached_playlist_dto(&group);
+    add_external_playlist_link(state, provider, &mut playlist);
+    Some(PlaylistDetail {
+        playlist,
+        tracks: cached_tracks_dto(&group.tracks),
+    })
+}
+
+/// Add a link to the RSS copy of one matching playlist.
+fn add_external_playlist_link<S: AudioSink + Send + 'static>(
+    state: &AppState<S>,
+    provider: ProviderId,
+    playlist: &mut Playlist,
+) {
+    if provider != ProviderId::Rss {
+        apply_external_playlist_link(&state.rss.feeds(), playlist);
+    }
 }
 
 /// Add a link to the RSS copy of each matching playlist.
@@ -466,19 +470,23 @@ fn add_external_playlist_links<S: AudioSink + Send + 'static>(
     }
     let feeds = state.rss.feeds();
     for playlist in playlists {
-        let Some(feed_url) = playlist.feed_url.as_deref() else {
-            continue;
-        };
-        let Some(link) = rss_link_for(&feeds, feed_url) else {
-            continue;
-        };
-        let links = playlist.links.get_or_insert_with(Vec::new);
-        if !links
-            .iter()
-            .any(|existing| existing.provider == link.provider && existing.id == link.id)
-        {
-            links.push(link);
-        }
+        apply_external_playlist_link(&feeds, playlist);
+    }
+}
+
+fn apply_external_playlist_link(feeds: &[RssFeed], playlist: &mut Playlist) {
+    let Some(feed_url) = playlist.feed_url.as_deref() else {
+        return;
+    };
+    let Some(link) = rss_link_for(feeds, feed_url) else {
+        return;
+    };
+    let links = playlist.links.get_or_insert_with(Vec::new);
+    if !links
+        .iter()
+        .any(|existing| existing.provider == link.provider && existing.id == link.id)
+    {
+        links.push(link);
     }
 }
 
@@ -500,20 +508,11 @@ fn rss_link_for(feeds: &[RssFeed], feed_url: &str) -> Option<PlaylistLink> {
 }
 
 /// Normalize a feed URL for matching. Remove userinfo and the fragment.
-/// Lowercase the host and omit a default port.
 fn canonical_feed_url(value: &str) -> Option<String> {
     let mut url = Url::parse(value.trim()).ok()?;
     let _ = url.set_username("");
     let _ = url.set_password(None);
     url.set_fragment(None);
-    let default_port = match url.scheme() {
-        "http" => Some(80),
-        "https" => Some(443),
-        _ => None,
-    };
-    if url.port().is_some() && url.port() == default_port {
-        let _ = url.set_port(None);
-    }
     Some(url.to_string())
 }
 
@@ -1964,43 +1963,19 @@ async fn cached_playlists<S: AudioSink + Send + 'static>(
     Query(query): Query<ProviderQuery>,
 ) -> Result<Json<Vec<PlaylistDetail>>, ApiFailure> {
     let provider = parse_provider(query.provider, &state.providers)?;
-    let mut playlists: Vec<PlaylistDetail> = state
+    let playlists: Vec<PlaylistDetail> = state
         .cache
         .cached_playlists(provider)
-        .into_iter()
+        .iter()
         .map(|group| {
-            let first = group.tracks.first();
+            let mut playlist = cached_playlist_dto(group);
+            add_external_playlist_link(&state, provider, &mut playlist);
             PlaylistDetail {
-                playlist: Playlist {
-                    id: group.id,
-                    name: group.name,
-                    subtitle: String::new(),
-                    image_url: first
-                        .and_then(|track| track.metadata.as_ref())
-                        .and_then(|metadata| metadata.image_url.clone()),
-                    author: None,
-                    description: None,
-                    feed_url: first
-                        .and_then(|track| track.metadata.as_ref())
-                        .and_then(|metadata| metadata.feed_url.clone()),
-                    item_count: Some(group.tracks.len() as u32),
-                    links: None,
-                },
-                tracks: group
-                    .tracks
-                    .iter()
-                    .map(|track| {
-                        let mut track = api_track(track);
-                        track.cached = true;
-                        track
-                    })
-                    .collect(),
+                playlist,
+                tracks: cached_tracks_dto(&group.tracks),
             }
         })
         .collect();
-    for detail in &mut playlists {
-        add_external_playlist_links(&state, provider, std::slice::from_mut(&mut detail.playlist));
-    }
     Ok(Json(playlists))
 }
 
@@ -3133,16 +3108,6 @@ mod tests {
         downloads: Arc<dyn DownloadControl>,
         providers: Vec<ProviderId>,
     ) -> AppState<MockSink> {
-        test_state_in_with_providers_and_rss(cache_root, music, downloads, providers, fresh_rss())
-    }
-
-    fn test_state_in_with_providers_and_rss(
-        cache_root: &Path,
-        music: Arc<dyn MusicApi>,
-        downloads: Arc<dyn DownloadControl>,
-        providers: Vec<ProviderId>,
-        rss: Arc<RssProvider>,
-    ) -> AppState<MockSink> {
         let artwork = Arc::new(ArtworkCache::with_fetcher(
             cache_root.join("covers"),
             0,
@@ -3152,6 +3117,7 @@ mod tests {
             cache_root.join("downloads"),
             cache_root.join("covers"),
         ));
+        let rss = fresh_rss();
         let settings = fresh_settings();
         let service = PlaybackService::with_streams(
             MockSink,
@@ -5117,13 +5083,13 @@ mod tests {
             })),
             ..Default::default()
         });
-        let state = test_state_in_with_providers_and_rss(
+        let mut state = test_state_in_with_providers(
             dir.path(),
             music,
             Arc::new(MockDownloads::default()),
             vec![ProviderId::Rss, ProviderId::Podverse, ProviderId::Youtube],
-            rss,
         );
+        state.rss = rss;
         let (base, server) = start_server(state).await;
         let client = reqwest::Client::new();
 
