@@ -320,7 +320,7 @@ impl PodverseClient {
         &self,
         id: &str,
     ) -> Result<Option<ChannelResponse>, PodverseError> {
-        self.channel_by_podcast_index(id).await
+        self.get_json(&format!("/channel/podcast-index/{id}")).await
     }
 
     /// Fetch the first page of recently updated channels.
@@ -335,13 +335,6 @@ impl PodverseClient {
     /// Fetch one channel by ID or ID text.
     pub async fn channel(&self, id: &str) -> Result<ChannelResponse, PodverseError> {
         self.get_json(&format!("/channel/{id}")).await
-    }
-
-    async fn channel_by_podcast_index(
-        &self,
-        id: &str,
-    ) -> Result<Option<ChannelResponse>, PodverseError> {
-        self.get_json(&format!("/channel/podcast-index/{id}")).await
     }
 
     /// Fetch all recent items for a channel. Page through the results

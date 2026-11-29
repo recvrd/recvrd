@@ -378,11 +378,7 @@ fn playlist_from_search(feed: &SearchFeed) -> Option<Playlist> {
 }
 
 fn playlist_from_channel(requested_id: &str, channel: &ChannelResponse) -> Playlist {
-    let id = channel
-        .id_text
-        .clone()
-        .or_else(|| channel.id.as_ref().map(IdValue::as_string))
-        .unwrap_or_else(|| requested_id.to_string());
+    let id = channel_id(channel).unwrap_or_else(|| requested_id.to_string());
     let author = channel
         .channel_about
         .as_ref()

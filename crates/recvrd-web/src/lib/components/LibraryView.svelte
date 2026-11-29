@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import type { AppStore } from '../store.svelte';
   import { coverUrl } from '../api';
   import { playlistTitle } from '../playlist-title';
-  import { providerDisplayName, type AppStore } from '../store.svelte';
   import TrackTable from './TrackTable.svelte';
 
   let { store }: { store: AppStore } = $props();
@@ -307,7 +307,7 @@
               onclick={() =>
                 store.openPlaylist(link.id, link.name, link.provider)}
             >
-              Also in {providerDisplayName(link.provider)}
+              Also in {store.providerLabel(link.provider)}
             </button>
           {/each}
           <button
