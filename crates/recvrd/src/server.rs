@@ -263,6 +263,7 @@ pub fn router<S: AudioSink + Send + 'static>(state: AppState<S>) -> Router {
             "/api/local-playlists/{id}/tracks/reorder",
             post(reorder_local_playlist_track),
         )
+        .route("/api/local-playlists/{id}/play", post(play_local_playlist))
         .route("/api/search", get(search))
         .route("/api/tracks/{provider}/{track_id}", get(track_detail))
         .route("/api/tracks/{provider}/{track_id}/stats", get(track_stats))
@@ -859,6 +860,85 @@ async fn reorder_local_playlist_track<S: AudioSink + Send + 'static>(
         .reorder_track(&id, request.from, request.to)
         .map_err(local_playlist_failure)?;
     Ok(Json(local_playlist_detail(&state, &playlist)))
+}
+
+/// Replace the queue with a local playlist and start the first playable
+/// track. Skip tracks from unconfigured providers, missing local files
+/// and uncached remote tracks while offline.
+async fn play_local_playlist<S: AudioSink + Send + 'static>(
+    State(state): State<AppState<S>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Status>, ApiFailure> {
+    let playlist = state
+        .local_playlists
+        .get(&id)
+        .map_err(local_playlist_failure)?;
+    let offline = state.settings.offline();
+    let mut tracks = Vec::with_capacity(playlist.tracks.len());
+    for track in playlist.tracks {
+        let key = track.key();
+        let reason = if !state.providers.contains(&track.provider) {
+            Some("provider is not configured")
+        } else if !key.validate() {
+            Some("track ID is invalid")
+        } else if !local_track_file_exists(&track) {
+            Some("local file is missing")
+        } else if offline && track.provider != ProviderId::Local && !state.cache.is_cached(&key) {
+            Some("track is not cached for offline mode")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            log::warn!(
+                "skip {provider}:{track_id} from local playlist {id}: {reason}",
+                provider = track.provider,
+                track_id = track.track_id,
+            );
+            continue;
+        }
+        tracks.push(track);
+    }
+    if tracks.is_empty() {
+        return Err(ApiFailure::bad_request("playlist has no playable tracks"));
+    }
+    let downloads: Vec<_> = if offline {
+        Vec::new()
+    } else {
+        tracks
+            .iter()
+            .filter(|track| {
+                track.provider != ProviderId::Local
+                    && state.settings.mode(track.provider) != PlaybackMode::Stream
+            })
+            .cloned()
+            .collect()
+    };
+    let mut playback = state.playback.lock().await;
+    playback
+        .play_playlist(tracks)
+        .await
+        .map_err(playback_failure)?;
+    if !downloads.is_empty() {
+        state.downloads.queue_playlist(&downloads);
+    }
+    Ok(Json(status_from_parts(
+        &state,
+        &playback.snapshot(),
+        &playback.queue_snapshot(),
+    )))
+}
+
+/// A local track needs a non-empty file behind its source URL. Other
+/// providers do not use this check.
+fn local_track_file_exists(track: &recvrd_core::Track) -> bool {
+    if track.provider != ProviderId::Local {
+        return true;
+    }
+    let Some(source) = track.source.as_ref() else {
+        return false;
+    };
+    let path = source.url.strip_prefix("file://").unwrap_or(&source.url);
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
 
 fn local_playlist_dto(summary: &LocalPlaylistSummary) -> Playlist {
@@ -5617,6 +5697,204 @@ mod tests {
         );
     }
 
+    fn playlist_track(provider: ProviderId, track_id: &str, title: &str) -> Track {
+        Track {
+            provider,
+            track_id: track_id.to_string(),
+            title: title.to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            duration: "3:00".to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn local_playlist_track(track_id: &str, path: &Path, title: &str) -> Track {
+        Track {
+            provider: ProviderId::Local,
+            track_id: track_id.to_string(),
+            title: title.to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            duration: "3:00".to_string(),
+            source: Some(Box::new(common_structs::TrackSource {
+                url: format!("file://{}", path.display()),
+                mime: None,
+                length: None,
+                seekable: true,
+                kind: common_structs::MediaKind::Audio,
+            })),
+            ..Default::default()
+        }
+    }
+
+    async fn create_test_local_playlist(base: &str, client: &reqwest::Client) -> String {
+        client
+            .post(format!("{base}/api/local-playlists"))
+            .json(&LocalPlaylistNameRequest {
+                name: "Mix".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    async fn add_test_local_playlist_track(
+        base: &str,
+        client: &reqwest::Client,
+        id: &str,
+        track: Track,
+    ) {
+        let response = client
+            .post(format!("{base}/api/local-playlists/{id}/tracks"))
+            .json(&AddLocalPlaylistTrackRequest { track })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn local_playlist_play_skips_unavailable_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let playable_path = dir.path().join("playable.mp3");
+        std::fs::write(&playable_path, b"audio").unwrap();
+        let downloads = Arc::new(MockDownloads::default());
+        let state = test_state_in_with_providers(
+            dir.path(),
+            Arc::new(MockMusicApi::default()),
+            downloads.clone(),
+            vec![ProviderId::Local, ProviderId::Rss, ProviderId::Youtube],
+        );
+        state
+            .settings
+            .set_mode(ProviderId::Rss, PlaybackMode::Stream)
+            .unwrap();
+        let (base, server) = start_server(state).await;
+        let client = reqwest::Client::new();
+        let id = create_test_local_playlist(&base, &client).await;
+        let local_id = "b".repeat(32);
+        let rss_id = "1".repeat(32);
+
+        for track in [
+            playlist_track(ProviderId::Podverse, "YvIRJrjZVe", "Unconfigured"),
+            local_playlist_track(&"a".repeat(32), &dir.path().join("missing.mp3"), "Missing"),
+            local_playlist_track(&local_id, &playable_path, "Playable"),
+            playlist_track(ProviderId::Youtube, "abcdefghijk", "YouTube"),
+            playlist_track(ProviderId::Rss, &rss_id, "RSS"),
+        ] {
+            add_test_local_playlist_track(&base, &client, &id, track).await;
+        }
+
+        let response = client
+            .post(format!("{base}/api/local-playlists/{id}/play"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let started: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(started["playback"]["state"], "playing");
+        assert_eq!(started["playback"]["current"]["track_id"], local_id);
+        assert_eq!(started["queue_length"], 3);
+
+        let queue: serde_json::Value = client
+            .get(format!("{base}/api/queue"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let ids: Vec<_> = queue["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["track"]["track_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![local_id, "abcdefghijk".to_string(), rss_id.clone()]
+        );
+        assert_eq!(
+            *downloads.playlists.lock().unwrap(),
+            vec![vec!["abcdefghijk".to_string()]]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn local_playlist_play_skips_uncached_tracks_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let cached_id = "cached12345";
+        std::fs::create_dir_all(dir.path().join("downloads/youtube")).unwrap();
+        std::fs::write(
+            dir.path()
+                .join(format!("downloads/youtube/{cached_id}.mp4")),
+            b"audio",
+        )
+        .unwrap();
+        let downloads = Arc::new(MockDownloads::default());
+        let state = test_state_in_with_providers(
+            dir.path(),
+            Arc::new(MockMusicApi::default()),
+            downloads.clone(),
+            vec![ProviderId::Local, ProviderId::Youtube],
+        );
+        state.settings.set_offline(true).unwrap();
+        state.playback.lock().await.set_offline(true).await.unwrap();
+        let (base, server) = start_server(state).await;
+        let client = reqwest::Client::new();
+        let id = create_test_local_playlist(&base, &client).await;
+
+        add_test_local_playlist_track(
+            &base,
+            &client,
+            &id,
+            playlist_track(ProviderId::Youtube, "uncached123", "Uncached"),
+        )
+        .await;
+        add_test_local_playlist_track(
+            &base,
+            &client,
+            &id,
+            playlist_track(ProviderId::Youtube, cached_id, "Cached"),
+        )
+        .await;
+
+        let response = client
+            .post(format!("{base}/api/local-playlists/{id}/play"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let started: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(started["playback"]["current"]["track_id"], cached_id);
+        assert_eq!(started["queue_length"], 1);
+        assert!(downloads.playlists.lock().unwrap().is_empty());
+
+        let uncached_id = create_test_local_playlist(&base, &client).await;
+        add_test_local_playlist_track(
+            &base,
+            &client,
+            &uncached_id,
+            playlist_track(ProviderId::Youtube, "uncached456", "Uncached"),
+        )
+        .await;
+        let rejected = client
+            .post(format!("{base}/api/local-playlists/{uncached_id}/play"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+        server.abort();
+    }
+
     #[tokio::test]
     async fn local_playlists_create_add_reorder_and_delete() {
         let (base, server) = start_server(test_state()).await;
@@ -5826,6 +6104,11 @@ mod tests {
                 .unwrap(),
             client
                 .delete(format!("{base}/api/local-playlists/missing"))
+                .send()
+                .await
+                .unwrap(),
+            client
+                .post(format!("{base}/api/local-playlists/missing/play"))
                 .send()
                 .await
                 .unwrap(),

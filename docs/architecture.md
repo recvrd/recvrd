@@ -164,6 +164,11 @@ recorded in
 [0006 — Playback modes and the settings file](decisions/0006-playback-modes.md).
 Runtime choices live in `$XDG_CONFIG_HOME/recvrd/settings.toml`.
 
+A local playlist play replaces the queue and starts the first playable track.
+The daemon skips tracks from unconfigured providers and missing local files. In
+offline mode, it also skips uncached remote tracks. Each track uses its provider
+playback mode.
+
 Offline mode changes queue behavior. While it is on, the service only starts
 cached tracks. It skips an uncached track like a failed download. When the mode
 turns on, it stops an uncached current track and advances to the next cached
