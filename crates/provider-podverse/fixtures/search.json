@@ -17,6 +17,13 @@
       "medium": "podcast"
     },
     {
+      "id": 777,
+      "title": "Direct Music",
+      "author": "Test Author",
+      "medium": "music",
+      "url": "https://feed.example/direct.xml"
+    },
+    {
       "id": 999,
       "title": "Unsynced Music",
       "author": "Test Author",

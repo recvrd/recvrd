@@ -144,8 +144,8 @@ impl MusicApi for PodverseProvider {
                 continue;
             };
             if playlist.id.bytes().all(|byte| byte.is_ascii_digit()) {
-                match self.client.resolve_channel(&playlist.id).await {
-                    Ok(Some(channel)) => {
+                match self.load_channel(&playlist.id).await {
+                    Ok(channel) => {
                         if let Some(id) = channel_id(&channel) {
                             playlist.id = id;
                         }
@@ -154,14 +154,14 @@ impl MusicApi for PodverseProvider {
                                 channel.feed.as_ref().and_then(|feed| feed.url.clone());
                         }
                     }
-                    Ok(None) => {
+                    Err(error) if error == not_synced(&playlist.id) => {
                         log::warn!(
                             "skip Podcast Index result {} for {query}: not synced",
                             playlist.id
                         );
                         continue;
                     }
-                    Err(error) => return Err(error.to_string()),
+                    Err(error) => return Err(error),
                 }
             }
             playlists.push(playlist);
@@ -761,7 +761,7 @@ mod tests {
             "/channel/777" => (
                 "200 OK",
                 "application/json",
-                CHANNEL.replace("BASE", base).into_bytes(),
+                CHANNEL_PAGED.replace("BASE", base).into_bytes(),
             ),
             "/channel/global/recent" => (
                 "200 OK",
@@ -848,7 +848,7 @@ mod tests {
         let provider = server.provider();
         let results = provider.search(ProviderId::Podverse, "lofi").await.unwrap();
         assert!(results.tracks.is_empty());
-        assert_eq!(results.playlists.len(), 1);
+        assert_eq!(results.playlists.len(), 2);
         let playlist = &results.playlists[0];
         assert_eq!(playlist.id, "LJ24O9e4mv");
         assert_eq!(playlist.name, "Lofi Music");
@@ -858,6 +858,8 @@ mod tests {
             playlist.feed_url.as_deref(),
             Some("https://feed.example/lofi.xml")
         );
+        assert_eq!(results.playlists[1].id, "PAGED123");
+        assert_eq!(results.playlists[1].name, "Direct Music");
     }
 
     #[tokio::test]
@@ -1069,7 +1071,7 @@ mod tests {
             .playlist_detail(ProviderId::Podverse, "777")
             .await
             .unwrap();
-        assert_eq!(detail.playlist.id, "LJ24O9e4mv");
+        assert_eq!(detail.playlist.id, "PAGED123");
         assert_eq!(
             detail.tracks[0]
                 .metadata
@@ -1077,7 +1079,7 @@ mod tests {
                 .unwrap()
                 .channel_id
                 .as_deref(),
-            Some("LJ24O9e4mv")
+            Some("PAGED123")
         );
     }
 

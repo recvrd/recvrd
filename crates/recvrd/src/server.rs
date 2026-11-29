@@ -423,7 +423,7 @@ fn cached_playlist_detail<S: AudioSink + Send + 'static>(
         .cache
         .cached_playlists(provider)
         .into_iter()
-        .find(|group| group.id == id)?;
+        .find(|group| group.id == id || (provider == ProviderId::Rss && group.name == id))?;
     let first = group.tracks.first();
     let mut detail = PlaylistDetail {
         playlist: Playlist {
@@ -1254,13 +1254,7 @@ async fn search<S: AudioSink + Send + 'static>(
     let provider = parse_provider(query.provider, &state.providers)?;
     let cached = cached_search_results(&state, provider, &query.q);
     if state.settings.offline() && offline_uses_cached_index(provider) {
-        return Ok(Json(merge_cached_search_results(
-            SearchResults {
-                tracks: Vec::new(),
-                playlists: Vec::new(),
-            },
-            cached,
-        )));
+        return Ok(Json(cached));
     }
     let mut results = state
         .music
@@ -3869,6 +3863,29 @@ mod tests {
         server.abort();
     }
 
+    fn seed_rss_track(root: &Path, id: &str, feed_url: &str, album: &str) {
+        let track = CoreTrack {
+            provider: ProviderId::Rss,
+            track_id: id.to_string(),
+            title: "RSS track".to_string(),
+            author: "Artist".to_string(),
+            album: album.to_string(),
+            duration: "3:00".to_string(),
+            source: None,
+            metadata: Some(Box::new(common_structs::TrackMetadata {
+                channel_title: Some(album.to_string()),
+                feed_url: Some(feed_url.to_string()),
+                ..Default::default()
+            })),
+            liked: None,
+        };
+        write_cache_file(&root.join(format!("downloads/rss/{id}.mp3")), b"audio-data");
+        write_cache_file(
+            &root.join(format!("downloads/rss/{id}.json")),
+            serde_json::to_string(&track).unwrap().as_bytes(),
+        );
+    }
+
     fn seed_podverse_track(root: &Path, id: &str, title: &str, channel_id: &str, channel: &str) {
         let track = CoreTrack {
             provider: ProviderId::Podverse,
@@ -4004,6 +4021,85 @@ mod tests {
         assert_eq!(playlists[0].tracks[0].title, "Alpha song");
         assert_eq!(playlists[1].playlist.id, "43");
         assert_eq!(playlists[1].playlist.item_count, Some(1));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cached_rss_playlist_opens_by_feed_id_or_legacy_album() {
+        let dir = tempfile::tempdir().unwrap();
+        let feed_url = "https://example.com/feed.xml";
+        seed_rss_track(dir.path(), &"1".repeat(32), feed_url, "TestFeed");
+        let state = test_state_in_with(
+            dir.path(),
+            failing_music(),
+            Arc::new(MockDownloads::default()),
+        );
+        state.settings.set_offline(true).unwrap();
+        let (base, server) = start_server(state).await;
+        let client = reqwest::Client::new();
+
+        for id in [provider_rss::feed_id(feed_url), "TestFeed".to_string()] {
+            let detail: PlaylistDetail = client
+                .get(format!("{base}/api/playlists/{id}?provider=rss"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(detail.playlist.id, provider_rss::feed_id(feed_url));
+            assert_eq!(detail.tracks.len(), 1);
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn offline_search_keeps_cached_groups_with_the_same_feed_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let feed_url = "https://example.com/feed.xml";
+        for (id, channel_id) in [("1001", "one"), ("1002", "two")] {
+            let track = CoreTrack {
+                provider: ProviderId::Podverse,
+                track_id: id.to_string(),
+                title: format!("Track {id}"),
+                author: "Artist".to_string(),
+                album: "Shared Feed".to_string(),
+                duration: "3:00".to_string(),
+                source: None,
+                metadata: Some(Box::new(common_structs::TrackMetadata {
+                    channel_id: Some(channel_id.to_string()),
+                    channel_title: Some("Shared Feed".to_string()),
+                    feed_url: Some(feed_url.to_string()),
+                    ..Default::default()
+                })),
+                liked: None,
+            };
+            write_cache_file(
+                &dir.path().join(format!("downloads/podverse/{id}.mp3")),
+                b"audio-data",
+            );
+            write_cache_file(
+                &dir.path().join(format!("downloads/podverse/{id}.json")),
+                serde_json::to_string(&track).unwrap().as_bytes(),
+            );
+        }
+        let state = test_state_in_with(
+            dir.path(),
+            failing_music(),
+            Arc::new(MockDownloads::default()),
+        );
+        state.settings.set_offline(true).unwrap();
+        let (base, server) = start_server(state).await;
+
+        let results: SearchResults = reqwest::Client::new()
+            .get(format!("{base}/api/search?provider=podverse&q=Shared"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(results.playlists.len(), 2);
         server.abort();
     }
 
