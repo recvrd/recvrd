@@ -359,6 +359,26 @@ description in `description`. Podverse plays in `stream_then_download` by
 default; see [Playback modes](#playback-modes). Podverse channels are
 read-only.
 
+A playlist response can carry `links` when another configured provider has the
+same feed. The daemon matches normalized feed URLs. The match ignores URL
+userinfo, host casing, default ports and fragments. The linked provider keeps
+its own downloads, positions and history.
+
+```json
+{
+  "id": "wkSuf56usI",
+  "name": "HeyCitizen's Lo-Fi Hip-Hop Beats to Study and Relax to",
+  "feed_url": "https://files.heycitizen.xyz/Songs/Albums/Lofi-Experience/lofi.xml",
+  "links": [
+    {
+      "provider": "rss",
+      "id": "0123456789abcdef",
+      "name": "HeyCitizen"
+    }
+  ]
+}
+```
+
 #### Podverse position sync
 
 Set `podverse.sync = true` in `config.toml` or `RECVRD_PODVERSE_SYNC=true`

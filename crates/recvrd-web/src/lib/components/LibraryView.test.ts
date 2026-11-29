@@ -192,6 +192,33 @@ describe('LibraryView', () => {
     expect(api.playPlaylist).toHaveBeenCalledWith('p1', 'rss');
   });
 
+  it('opens the matching RSS feed from playlist detail', async () => {
+    const { api, store } = setupPlaylist();
+    store.view = {
+      kind: 'playlist',
+      provider: 'podverse',
+      id: 'channel',
+      name: 'Podverse Feed',
+    };
+    const playlist = makePlaylist('channel', {
+      name: 'Podverse Feed',
+      links: [{ provider: 'rss', id: 'feed1', name: 'RSS Feed' }],
+    });
+    store.playlist = makePlaylistDetail(playlist, [makeTrack('v1')]);
+    render(LibraryView, { props: { store } });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Also in RSS' }));
+    await tick();
+
+    expect(api.playlist).toHaveBeenCalledWith('feed1', 'rss');
+    expect(store.view).toEqual({
+      kind: 'playlist',
+      provider: 'rss',
+      id: 'feed1',
+      name: 'RSS Feed',
+    });
+  });
+
   it('likes a playlist track when the account is signed in', async () => {
     const { store } = setupPlaylist();
     store.providers = [makeProviderInfo()];

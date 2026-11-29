@@ -106,6 +106,11 @@ The full player loads `GET /api/tracks/{provider}/{track_id}` when the track
 belongs to Podverse and shows the description in a collapsible block. Search
 and queue responses never include the full description.
 
+A Podverse playlist shows *Also in RSS* when an RSS feed uses the same feed
+URL. The search palette and playlist header show this action. Select the action
+to open the RSS copy. The RSS and Podverse copies keep separate downloads,
+positions and history.
+
 The now-playing bar has two layouts:
 
 - **compact** shows the track on the left, the transport above the seek bar,

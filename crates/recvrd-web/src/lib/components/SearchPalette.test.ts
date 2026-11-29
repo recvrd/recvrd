@@ -57,6 +57,34 @@ describe('SearchPalette', () => {
     });
   });
 
+  it('opens the matching RSS feed from a Podcast result', async () => {
+    const { api, store } = makeStore();
+    store.searchResults = makeSearchResults(
+      [],
+      [
+        makePlaylist('p1', {
+          name: 'Podverse Feed',
+          links: [{ provider: 'rss', id: 'feed1', name: 'RSS Feed' }],
+        }),
+      ],
+    );
+    render(SearchPalette, { props: { store } });
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Also in RSS: RSS Feed' }),
+    );
+    await tick();
+
+    expect(api.playlist).toHaveBeenCalledWith('feed1', 'rss');
+    expect(store.view).toEqual({
+      kind: 'playlist',
+      provider: 'rss',
+      id: 'feed1',
+      name: 'RSS Feed',
+    });
+    expect(store.searchOpen).toBe(false);
+  });
+
   it('queues a track without closing the palette', async () => {
     const { api, store } = makeStore();
     render(SearchPalette, { props: { store } });

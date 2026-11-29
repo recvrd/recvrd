@@ -55,6 +55,11 @@ function isProviderId(value: string): value is ProviderId {
   return Object.hasOwn(PROVIDER_NAMES, value);
 }
 
+/// The display name for a provider.
+export function providerDisplayName(provider: ProviderId): string {
+  return PROVIDER_NAMES[provider];
+}
+
 function playlistHash(provider: ProviderId, id: string): string {
   return `#/playlist/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`;
 }
