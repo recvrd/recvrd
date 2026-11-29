@@ -38,17 +38,25 @@ impl PodverseProvider {
 
     async fn load_channel(&self, id: &str) -> Result<ChannelResponse, String> {
         check_id(id)?;
-        if id.bytes().all(|byte| byte.is_ascii_digit()) {
-            self.client
-                .resolve_channel(id)
-                .await
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| format!("Podverse channel {id} is not synced with this instance"))
-        } else {
-            self.client
+        if !id.bytes().all(|byte| byte.is_ascii_digit()) {
+            return self
+                .client
                 .channel(id)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string());
+        }
+        let resolved = match self.client.resolve_channel(id).await {
+            Ok(channel) => channel,
+            Err(error) if error.is_not_found() => None,
+            Err(error) => return Err(error.to_string()),
+        };
+        if let Some(channel) = resolved {
+            return Ok(channel);
+        }
+        match self.client.channel(id).await {
+            Ok(channel) => Ok(channel),
+            Err(error) if error.is_not_found() => Err(not_synced(id)),
+            Err(error) => Err(error.to_string()),
         }
     }
 
@@ -71,6 +79,10 @@ fn channel_id(channel: &ChannelResponse) -> Option<String> {
         .id_text
         .clone()
         .or_else(|| channel.id.as_ref().map(IdValue::as_string))
+}
+
+fn not_synced(id: &str) -> String {
+    format!("Podverse channel {id} is not synced with this instance")
 }
 
 #[async_trait]
@@ -126,11 +138,34 @@ impl MusicApi for PodverseProvider {
             .search(query)
             .await
             .map_err(|error| error.to_string())?;
-        let playlists = feeds
-            .iter()
-            .filter(|feed| is_music_feed(feed))
-            .filter_map(playlist_from_search)
-            .collect();
+        let mut playlists = Vec::new();
+        for feed in feeds.iter().filter(|feed| is_music_feed(feed)) {
+            let Some(mut playlist) = playlist_from_search(feed) else {
+                continue;
+            };
+            if playlist.id.bytes().all(|byte| byte.is_ascii_digit()) {
+                match self.client.resolve_channel(&playlist.id).await {
+                    Ok(Some(channel)) => {
+                        if let Some(id) = channel_id(&channel) {
+                            playlist.id = id;
+                        }
+                        if playlist.feed_url.is_none() {
+                            playlist.feed_url =
+                                channel.feed.as_ref().and_then(|feed| feed.url.clone());
+                        }
+                    }
+                    Ok(None) => {
+                        log::warn!(
+                            "skip Podcast Index result {} for {query}: not synced",
+                            playlist.id
+                        );
+                        continue;
+                    }
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            playlists.push(playlist);
+        }
         Ok(SearchResults {
             tracks: Vec::new(),
             playlists,
@@ -460,11 +495,16 @@ fn metadata_from_item(item: &Item, channel: Option<&ChannelResponse>) -> TrackMe
         image_url: item_image(item)
             .or_else(|| channel.and_then(|channel| image_from_images(&channel.channel_images))),
         published_at: item.pub_date.clone(),
-        channel_id: item
-            .channel_id
-            .as_ref()
-            .map(IdValue::as_string)
-            .or_else(|| channel.and_then(|channel| channel.id.as_ref().map(IdValue::as_string))),
+        channel_id: channel
+            .and_then(|channel| channel.id_text.clone())
+            .or_else(|| {
+                item.channel_id
+                    .as_ref()
+                    .map(IdValue::as_string)
+                    .or_else(|| {
+                        channel.and_then(|channel| channel.id.as_ref().map(IdValue::as_string))
+                    })
+            }),
         channel_title: channel.and_then(|channel| channel.title.clone()),
         feed_url: channel
             .and_then(|channel| channel.feed.as_ref())
@@ -716,6 +756,11 @@ mod tests {
                 "application/json",
                 CHANNEL.replace("BASE", base).into_bytes(),
             ),
+            "/channel/777" => (
+                "200 OK",
+                "application/json",
+                CHANNEL.replace("BASE", base).into_bytes(),
+            ),
             "/channel/global/recent" => (
                 "200 OK",
                 "application/json",
@@ -803,7 +848,7 @@ mod tests {
         assert!(results.tracks.is_empty());
         assert_eq!(results.playlists.len(), 1);
         let playlist = &results.playlists[0];
-        assert_eq!(playlist.id, "6654007");
+        assert_eq!(playlist.id, "LJ24O9e4mv");
         assert_eq!(playlist.name, "Lofi Music");
         assert_eq!(playlist.author.as_deref(), Some("Test Author"));
         assert_eq!(playlist.item_count, Some(12));
@@ -838,6 +883,7 @@ mod tests {
         assert_eq!(source.length, Some(5_845_483));
         assert!(source.seekable);
         let metadata = track.metadata.as_ref().unwrap();
+        assert_eq!(metadata.channel_id.as_deref(), Some("LJ24O9e4mv"));
         assert_eq!(metadata.channel_title.as_deref(), Some("Rock The Halls"));
         assert_eq!(metadata.season_number, Some(1));
         assert_eq!(metadata.year, Some(2026));
@@ -1010,6 +1056,26 @@ mod tests {
         assert_eq!(
             server.authorization_for("/image.jpg"),
             Some(Some("Bearer test-token".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn numeric_channel_id_uses_the_direct_route() {
+        let server = FixtureServer::start().await;
+        let provider = server.provider();
+        let detail = provider
+            .playlist_detail(ProviderId::Podverse, "777")
+            .await
+            .unwrap();
+        assert_eq!(detail.playlist.id, "LJ24O9e4mv");
+        assert_eq!(
+            detail.tracks[0]
+                .metadata
+                .as_ref()
+                .unwrap()
+                .channel_id
+                .as_deref(),
+            Some("LJ24O9e4mv")
         );
     }
 

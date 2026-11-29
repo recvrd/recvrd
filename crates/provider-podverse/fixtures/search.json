@@ -15,6 +15,13 @@
       "title": "A Podcast",
       "author": "Podcast Author",
       "medium": "podcast"
+    },
+    {
+      "id": 999,
+      "title": "Unsynced Music",
+      "author": "Test Author",
+      "medium": "music",
+      "url": "https://feed.example/unsynced.xml"
     }
   ]
 }
