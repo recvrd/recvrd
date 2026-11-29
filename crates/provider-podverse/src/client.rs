@@ -36,6 +36,16 @@ pub enum PodverseError {
     Config(String),
 }
 
+impl PodverseError {
+    /// True when the API returned HTTP 404.
+    pub fn is_not_found(&self) -> bool {
+        matches!(
+            self,
+            Self::Request(error) if error.status() == Some(reqwest::StatusCode::NOT_FOUND)
+        )
+    }
+}
+
 /// The search response. The API uses `feeds` for Podcast Index results.
 #[derive(Debug, Default, Deserialize)]
 pub struct SearchResponse {
