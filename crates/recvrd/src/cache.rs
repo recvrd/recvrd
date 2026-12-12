@@ -78,22 +78,9 @@ impl CacheService {
             if path.extension().is_some_and(|ext| ext != "json") {
                 continue;
             }
-            let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
+            let Some((key, track)) = read_sidecar(&path, provider) else {
                 continue;
             };
-            let key = TrackKey::new(provider, stem);
-            if !key.validate() {
-                continue;
-            }
-            let Ok(text) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(track) = serde_json::from_str::<Track>(&text) else {
-                continue;
-            };
-            if track.provider != provider || track.track_id != stem {
-                continue;
-            }
             if !has_audio(&key, &self.downloads_dir) {
                 continue;
             }
@@ -226,22 +213,9 @@ impl CacheService {
                 if path.extension().is_some_and(|ext| ext != "json") {
                     continue;
                 }
-                let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
+                let Some((key, mut track)) = read_sidecar(&path, provider) else {
                     continue;
                 };
-                let key = TrackKey::new(provider, stem);
-                if !key.validate() {
-                    continue;
-                }
-                let Ok(text) = fs::read_to_string(&path) else {
-                    continue;
-                };
-                let Ok(mut track) = serde_json::from_str::<Track>(&text) else {
-                    continue;
-                };
-                if track.provider != provider || track.track_id != stem {
-                    continue;
-                }
                 if !track.duration.is_empty() {
                     durations.insert(key, track.duration);
                     continue;
@@ -481,6 +455,22 @@ fn remove_empty_dirs(dir: &Path) {
             let _ = fs::remove_dir(&path);
         }
     }
+}
+
+/// Read one track metadata sidecar. Return the track key and the
+/// track when the file name, provider and ID agree.
+fn read_sidecar(path: &Path, provider: ProviderId) -> Option<(TrackKey, Track)> {
+    let stem = path.file_stem().and_then(|name| name.to_str())?;
+    let key = TrackKey::new(provider, stem);
+    if !key.validate() {
+        return None;
+    }
+    let text = fs::read_to_string(path).ok()?;
+    let track = serde_json::from_str::<Track>(&text).ok()?;
+    if track.provider != provider || track.track_id != stem {
+        return None;
+    }
+    Some((key, track))
 }
 
 /// Check whether a complete audio file exists for a track key.
@@ -959,6 +949,26 @@ mod tests {
             &base.join(format!("{}.json", track.track_id)),
             serde_json::to_string(track).unwrap().as_bytes(),
         );
+    }
+
+    #[test]
+    fn read_sidecar_checks_the_file_name_and_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = cached_track(ProviderId::Podverse, "1001", "Song", "Album", None, None);
+        let path = dir.path().join("downloads/podverse/1001.json");
+        write_file(&path, serde_json::to_string(&track).unwrap().as_bytes());
+
+        let (key, read) = read_sidecar(&path, ProviderId::Podverse).unwrap();
+        assert_eq!(key.id, "1001");
+        assert_eq!(read.title, "Song");
+        assert!(read_sidecar(&path, ProviderId::Youtube).is_none());
+
+        let wrong_id = cached_track(ProviderId::Podverse, "2002", "Other", "Album", None, None);
+        write_file(&path, serde_json::to_string(&wrong_id).unwrap().as_bytes());
+        assert!(read_sidecar(&path, ProviderId::Podverse).is_none());
+
+        write_file(&path, b"{");
+        assert!(read_sidecar(&path, ProviderId::Podverse).is_none());
     }
 
     #[test]
