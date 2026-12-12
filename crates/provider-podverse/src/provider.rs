@@ -1,7 +1,9 @@
 //! Podverse music provider: channel search, item metadata and media.
 
 use async_trait::async_trait;
-use common_structs::{MediaKind, ProviderId, TrackKey, TrackMetadata, TrackSource};
+use common_structs::{
+    MediaKind, ProviderId, TrackKey, TrackMetadata, TrackSource, format_duration_secs,
+};
 use download_manager::{DownloadError, TrackDownloader};
 use recvrd_api::{
     AuthStatus, MusicApi, Playlist, PlaylistDetail, PlaylistEditError, SearchResults, Track,
@@ -583,18 +585,7 @@ fn normalize_duration(raw: &str) -> String {
     if !seconds.is_finite() || seconds < 0.0 {
         return String::new();
     }
-    format_seconds(seconds.round() as u64)
-}
-
-fn format_seconds(total: u64) -> String {
-    let hours = total / 3600;
-    let minutes = (total % 3600) / 60;
-    let seconds = total % 60;
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
+    format_duration_secs(seconds.round() as u64)
 }
 
 fn extension_for_source(source: &TrackSource) -> String {

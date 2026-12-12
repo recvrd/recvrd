@@ -13,7 +13,7 @@ use ratatui::widgets::{Block, ListState, Paragraph, TableState};
 
 use crate::app::{App, Connection, Overlay};
 use crate::mouse::HitMap;
-use recvrd_api::DownloadStatus;
+use recvrd_api::{DownloadStatus, format_duration_secs};
 
 /// Main background color from the web UI theme.
 pub const BG: Color = Color::Rgb(9, 24, 51);
@@ -374,15 +374,7 @@ pub fn centered(area: Rect, width: u16, height: u16) -> Rect {
 
 /// Format seconds as `M:SS` or `H:MM:SS`.
 pub fn format_time(seconds: f64) -> String {
-    let total = seconds.max(0.0).round() as u64;
-    let hours = total / 3600;
-    let minutes = (total % 3600) / 60;
-    let seconds = total % 60;
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
+    format_duration_secs(seconds.max(0.0).round() as u64)
 }
 
 #[cfg(test)]

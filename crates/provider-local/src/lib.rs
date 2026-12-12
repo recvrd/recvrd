@@ -5,7 +5,9 @@
 //! Tag metadata and cover art are not read yet.
 
 use async_trait::async_trait;
-use common_structs::{MediaKind, ProviderId, TrackKey, TrackMetadata, TrackSource};
+use common_structs::{
+    MediaKind, ProviderId, TrackKey, TrackMetadata, TrackSource, format_duration_secs,
+};
 #[cfg(test)]
 use lofty::{
     config::WriteOptions,
@@ -159,7 +161,7 @@ fn local_track(path: &Path, relative: &Path) -> Option<Track> {
         .as_ref()
         .map(|file| file.properties().duration())
         .filter(|duration| !duration.is_zero())
-        .map(format_duration)
+        .map(|duration| format_duration_secs(duration.as_secs()))
         .unwrap_or_default();
 
     let mut metadata = TrackMetadata::default();
@@ -187,18 +189,6 @@ fn local_track(path: &Path, relative: &Path) -> Option<Track> {
         cached: true,
         liked: None,
     })
-}
-
-fn format_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    let hours = seconds / 3600;
-    let minutes = (seconds % 3600) / 60;
-    let seconds = seconds % 60;
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
 }
 
 /// Read the embedded cover from the first tag.

@@ -14,7 +14,7 @@ use std::{
     time::SystemTime,
 };
 
-use common_structs::{AUDIO_EXTENSIONS, ProviderId, TrackKey};
+use common_structs::{AUDIO_EXTENSIONS, ProviderId, TrackKey, format_duration_secs};
 use provider_rss::feed_id;
 use recvrd_api::{CacheCleanResult, CacheScope, CacheSizes};
 use recvrd_core::Track;
@@ -370,24 +370,18 @@ impl CacheService {
     }
 }
 
-/// Sum the bytes and file count of every regular file below `dir`.
-/// A missing directory sums to zero. Symlinks are not followed.
-/// Format a duration in seconds as `M:SS` or `H:MM:SS`.
+/// Format a duration in seconds as `M:SS` or `H:MM:SS`. A rounded
+/// zero returns an empty string.
 fn format_seconds(seconds: f64) -> String {
     let total = seconds.round().max(0.0) as u64;
     if total == 0 {
         return String::new();
     }
-    let hours = total / 3600;
-    let minutes = (total % 3600) / 60;
-    let seconds = total % 60;
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
+    format_duration_secs(total)
 }
 
+/// Sum the bytes and file count of every regular file below `dir`.
+/// A missing directory sums to zero. Symlinks are not followed.
 fn sum_tree(dir: &Path) -> (u64, u64) {
     let mut bytes = 0;
     let mut files = 0;

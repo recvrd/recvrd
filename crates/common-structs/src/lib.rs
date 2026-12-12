@@ -7,6 +7,7 @@ impl<T: Read + Seek> ReadSeek for T {}
 
 mod app_status;
 mod audio;
+mod duration;
 mod music_download_status;
 mod playback;
 mod provider;
@@ -14,6 +15,7 @@ mod track;
 
 pub use app_status::AppStatus;
 pub use audio::SampleFormat;
+pub use duration::format_duration_secs;
 pub use music_download_status::MusicDownloadStatus;
 pub use playback::{PlaybackMode, PlaybackSourceKind};
 pub use provider::{AUDIO_EXTENSIONS, ProviderId, TrackKey, UnknownProvider};
