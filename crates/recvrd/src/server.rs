@@ -419,9 +419,16 @@ fn cached_playlists_as_playlists<S: AudioSink + Send + 'static>(
     state: &AppState<S>,
     provider: ProviderId,
 ) -> Vec<Playlist> {
-    let mut playlists: Vec<Playlist> = state
-        .cache
-        .cached_playlists(provider)
+    cached_playlists_from_tracks(state, provider, state.cache.cached_tracks(provider))
+}
+
+/// Build playlist metadata from the tracks of one directory scan.
+fn cached_playlists_from_tracks<S: AudioSink + Send + 'static>(
+    state: &AppState<S>,
+    provider: ProviderId,
+    tracks: Vec<recvrd_core::Track>,
+) -> Vec<Playlist> {
+    let mut playlists: Vec<Playlist> = CacheService::playlists_from_tracks(tracks)
         .iter()
         .map(cached_playlist_dto)
         .collect();
@@ -1272,22 +1279,21 @@ fn cached_search_results<S: AudioSink + Send + 'static>(
     query: &str,
 ) -> SearchResults {
     let needle = query.trim().to_lowercase();
-    let tracks = state
-        .cache
-        .cached_tracks(provider)
-        .into_iter()
+    let cached = state.cache.cached_tracks(provider);
+    let tracks = cached
+        .iter()
         .filter(|track| {
             track.title.to_lowercase().contains(&needle)
                 || track.author.to_lowercase().contains(&needle)
                 || track.album.to_lowercase().contains(&needle)
         })
         .map(|track| {
-            let mut track = api_track(&track);
+            let mut track = api_track(track);
             track.cached = true;
             track
         })
         .collect();
-    let playlists = cached_playlists_as_playlists(state, provider)
+    let playlists = cached_playlists_from_tracks(state, provider, cached)
         .into_iter()
         .filter(|playlist| playlist.name.to_lowercase().contains(&needle))
         .collect();
@@ -5014,6 +5020,58 @@ mod tests {
         assert_eq!(playlists[1]["id"], "43");
         assert_eq!(playlists[1]["name"], "Channel Two");
         assert_eq!(playlists[1]["item_count"], 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn online_search_matches_a_cached_playlist_name_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = CoreTrack {
+            provider: ProviderId::Podverse,
+            track_id: "2001".to_string(),
+            title: "Song".to_string(),
+            author: "Artist".to_string(),
+            album: "Album".to_string(),
+            duration: "3:00".to_string(),
+            source: None,
+            metadata: Some(Box::new(common_structs::TrackMetadata {
+                channel_id: Some("77".to_string()),
+                channel_title: Some("Hidden Channel".to_string()),
+                ..Default::default()
+            })),
+            liked: None,
+        };
+        write_cache_file(
+            &dir.path().join("downloads/podverse/2001.mp3"),
+            b"audio-data",
+        );
+        write_cache_file(
+            &dir.path().join("downloads/podverse/2001.json"),
+            serde_json::to_string(&track).unwrap().as_bytes(),
+        );
+        let music = Arc::new(MockMusicApi {
+            search: Some(SearchResults {
+                tracks: vec![],
+                playlists: vec![],
+            }),
+            ..Default::default()
+        });
+        let state = test_state_in_with(dir.path(), music, Arc::new(MockDownloads::default()));
+        let (base, server) = start_server(state).await;
+        let body: serde_json::Value = reqwest::Client::new()
+            .get(format!("{base}/api/search?provider=podverse&q=Hidden"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(body["tracks"].as_array().unwrap().is_empty());
+        let playlists = body["playlists"].as_array().unwrap();
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0]["id"], "77");
+        assert_eq!(playlists[0]["name"], "Hidden Channel");
+        assert_eq!(playlists[0]["item_count"], 1);
         server.abort();
     }
 
