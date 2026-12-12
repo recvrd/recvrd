@@ -22,7 +22,7 @@
           pname = "recvrd-web";
           version = (builtins.fromJSON (builtins.readFile ./crates/recvrd-web/package.json)).version;
           src = ./crates/recvrd-web;
-          npmDepsHash = "sha256-jxD0gC08yqwfKCgE9celd0oXB2L1u5lApWR/oQN5UBo=";
+          npmDepsHash = "sha256-yzVjariqfLyQagglfQPDCxq52gauH1BVDXM8LsGFL6g=";
           buildPhase = "npm run build";
           installPhase = "cp -r dist $out";
         };
