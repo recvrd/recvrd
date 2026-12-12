@@ -7,6 +7,7 @@ pub mod music;
 
 pub use common_structs::{
     MediaKind, PlaybackMode, PlaybackSourceKind, ProviderId, TrackKey, TrackMetadata, TrackSource,
+    format_duration_secs,
 };
 pub use music::{MusicApi, PlaylistEditError};
 use serde::{Deserialize, Serialize};

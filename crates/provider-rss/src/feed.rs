@@ -112,14 +112,7 @@ pub fn normalize_duration(raw: &str) -> String {
     if total == 0 && parts.iter().any(|part| part.parse::<u64>().is_err()) {
         return String::new();
     }
-    let hours = total / 3600;
-    let minutes = (total % 3600) / 60;
-    let seconds = total % 60;
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
+    common_structs::format_duration_secs(total)
 }
 
 /// Parse RSS 2.0 or Atom feed bytes into a feed. The parser skips

@@ -8,6 +8,7 @@ use crate::{
 use async_trait::async_trait;
 use common_structs::{
     PlaybackMode, PlaybackSourceKind, ProviderId, ReadSeek, TrackKey, TrackSource,
+    format_duration_secs,
 };
 use std::{
     collections::HashMap,
@@ -1609,15 +1610,7 @@ fn now_secs() -> u64 {
 }
 
 fn format_duration(duration: Duration) -> String {
-    let total = duration.as_secs_f64().round() as u64;
-    let hours = total / 3600;
-    let minutes = (total % 3600) / 60;
-    let seconds = total % 60;
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
+    format_duration_secs(duration.as_secs_f64().round() as u64)
 }
 
 /// Parse a `H:MM:SS` or `M:SS` duration string.
