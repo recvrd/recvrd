@@ -1,6 +1,6 @@
 [package]
 name = "recvrd-client"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 license = "Apache-2.0"
 description = "HTTP and SSE client for the recvrd daemon"

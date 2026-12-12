@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.8.2 — 2026-12-12
+
+### Added
+
+- Play daemon-local playlists that mix tracks from every provider. The
+  `POST /api/local-playlists/{id}/play` route starts the first playable track
+  and skips tracks with an unavailable provider or a missing local file. It
+  skips uncached remote tracks in offline mode and returns 400 when no track
+  can play.
+- Link the RSS and Podverse copies of one feed. Search results and playlist
+  detail show the matching copy in the other provider. The results
+  deduplicate playlists by feed URL.
+- Add a security policy with private vulnerability reporting.
+
+### Changed
+
+- Read the download cache once per search request. Track and playlist results
+  use the same scan.
+- Reduce duplicated code in the scrobble workers, player controls, API
+  handlers, cache readers and duration formatters.
+- Move the audio dependency checks into one script for local CI, CI and
+  release builds.
+
+### Fixed
+
+- Show Podverse channels that only the direct channel route resolves.
+- Keep separate cached groups in offline search when playlists share a feed
+  URL, so no tracks disappear.
+- Use the RSS feed ID for cached playlist IDs, and keep legacy album-based
+  playlist URLs working.
+
 ## 0.8.1 — 2026-11-27
 
 `0.8.0` did not publish the macOS and Windows artifacts. Use `0.8.1`.
