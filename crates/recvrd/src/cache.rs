@@ -112,8 +112,15 @@ impl CacheService {
     /// The playlists sort by name, then ID. Each playlist holds
     /// its tracks sorted by title.
     pub fn cached_playlists(&self, provider: ProviderId) -> Vec<CachedPlaylist> {
+        Self::playlists_from_tracks(self.cached_tracks(provider))
+    }
+
+    /// Group sorted tracks into playlists. The caller can reuse the
+    /// tracks from one directory scan for track results and playlist
+    /// results.
+    pub fn playlists_from_tracks(tracks: Vec<Track>) -> Vec<CachedPlaylist> {
         let mut groups: Vec<CachedPlaylist> = Vec::new();
-        for track in self.cached_tracks(provider) {
+        for track in tracks {
             let Some((id, name)) = playlist_key(&track) else {
                 continue;
             };
@@ -1127,6 +1134,35 @@ mod tests {
         let tracks = service(dir.path()).cached_tracks(ProviderId::Podverse);
         assert_eq!(tracks.len(), 5);
         assert!(tracks.iter().any(|track| track.track_id == "1005"));
+    }
+
+    #[test]
+    fn playlists_from_tracks_groups_the_supplied_tracks() {
+        let first = cached_track(
+            ProviderId::Podverse,
+            "1001",
+            "Beta song",
+            "Album",
+            Some("42"),
+            Some("Channel One"),
+        );
+        let second = cached_track(
+            ProviderId::Podverse,
+            "1002",
+            "Alpha song",
+            "Album",
+            Some("42"),
+            Some("Channel One"),
+        );
+        let ungrouped = cached_track(ProviderId::Podverse, "1003", "No home", "", None, None);
+
+        let playlists = CacheService::playlists_from_tracks(vec![second, first, ungrouped]);
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].id, "42");
+        assert_eq!(playlists[0].name, "Channel One");
+        assert_eq!(playlists[0].tracks.len(), 2);
+        assert_eq!(playlists[0].tracks[0].title, "Alpha song");
+        assert_eq!(playlists[0].tracks[1].title, "Beta song");
     }
 
     #[test]
