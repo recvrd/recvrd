@@ -54,23 +54,10 @@ jobs:
       - name: Check the Linux audio backend
         run: |
           cargo build -p recvrd
-          if cargo tree -i alsa-sys --target x86_64-unknown-linux-gnu 2>/dev/null | grep -q 'alsa-sys'; then
-            echo "alsa-sys is still in the Linux dependency graph"
-            exit 1
-          fi
-          if ldd target/debug/recvrd | grep -q libasound; then
-            echo "the Linux binary links libasound"
-            exit 1
-          fi
+          ./scripts/check-audio-deps.sh linux x86_64-unknown-linux-gnu target/debug/recvrd
 
       - name: Check cross-target dependencies
-        run: |
-          for target in x86_64-pc-windows-msvc aarch64-apple-darwin; do
-            if cargo tree -p player --target "$target" -e normal 2>/dev/null | grep -qE 'pipewire|libspa'; then
-              echo "PipeWire leaked into the $target dependency graph"
-              exit 1
-            fi
-          done
+        run: ./scripts/check-audio-deps.sh cross
 
       - name: Check generated API bindings
         run: git diff --exit-code -- crates/recvrd-api/bindings
