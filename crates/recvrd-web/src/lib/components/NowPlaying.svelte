@@ -1,15 +1,15 @@
 <script lang="ts">
   import type { AppStore } from '../store.svelte';
-  import { downloadLabel, durationSeconds, formatDuration, coverUrl, trackMetadataFacts } from '../api';
+  import { downloadLabel, durationSeconds, coverUrl, trackMetadataFacts } from '../api';
+  import SeekBar from './SeekBar.svelte';
+  import VolumeControl from './VolumeControl.svelte';
 
   let { store }: { store: AppStore } = $props();
-
-  let scrub = $state<number | null>(null);
 
   const playback = $derived(store.status?.playback ?? null);
   const track = $derived(playback?.current ?? null);
   const duration = $derived(track ? durationSeconds(track.duration) : 0);
-  const position = $derived(scrub ?? playback?.position_secs ?? 0);
+  const position = $derived(playback?.position_secs ?? 0);
   const download = $derived(track ? store.downloadStatusFor(track) : null);
   const isPlaying = $derived(playback?.state === 'playing');
   const facts = $derived(track ? trackMetadataFacts(track) : []);
@@ -25,33 +25,11 @@
     download !== null && downloadLabel(download) !== sourceLabel,
   );
 
-  function commitSeek(value: number): void {
-    scrub = null;
-    void store.seek(value);
-  }
 </script>
 
 <footer class="now-playing {store.playerLayout}" aria-label="Now playing">
   <div class="seek-container">
-    <span class="time">{formatDuration(position)}</span>
-    <input
-      type="range"
-      min="0"
-      max={Math.max(duration, 1)}
-      step="1"
-      value={position}
-      disabled={!track || duration === 0}
-      aria-label="Seek"
-      aria-valuetext={`${formatDuration(position)} of ${formatDuration(duration)}`}
-      onpointerdown={(event) => {
-        scrub = Number(event.currentTarget.value);
-      }}
-      oninput={(event) => {
-        scrub = Number(event.currentTarget.value);
-      }}
-      onchange={(event) => commitSeek(Number(event.currentTarget.value))}
-    />
-    <span class="time">{formatDuration(duration)}</span>
+    <SeekBar position={position} {duration} onseek={(value) => void store.seek(value)} />
   </div>
 
   <div class="track">
@@ -140,20 +118,11 @@
   </div>
 
   <div class="volume">
-    <span aria-hidden="true">🔊</span>
-    <input
-      type="range"
-      min="0"
-      max="100"
-      step="1"
-      value={store.volume}
-      aria-label="Volume"
-      oninput={(event) => {
-        store.volume = Number(event.currentTarget.value);
-      }}
-      onchange={(event) => store.setVolume(Number(event.currentTarget.value))}
+    <VolumeControl
+      volume={store.volume}
+      oninput={(value) => (store.volume = value)}
+      onchange={(value) => store.setVolume(value)}
     />
-    <span class="percent">{store.volume}%</span>
     <button
       class="layout-toggle"
       aria-label="Open full player"
@@ -273,11 +242,6 @@
     gap: 0.5rem;
   }
 
-  .seek-container input[type='range'] {
-    flex: 1;
-    height: 4px;
-  }
-
   .transport {
     grid-area: transport;
     display: flex;
@@ -340,14 +304,6 @@
     text-transform: lowercase;
   }
 
-  .time {
-    font-size: 0.7rem;
-    color: var(--fg-muted);
-    font-variant-numeric: tabular-nums;
-    min-width: 2.4rem;
-    text-align: center;
-  }
-
   .volume {
     grid-area: volume;
     display: flex;
@@ -355,19 +311,6 @@
     justify-content: flex-end;
     gap: 0.45rem;
     flex-wrap: wrap;
-  }
-
-  .volume input[type='range'] {
-    width: 6rem;
-    height: 4px;
-  }
-
-  .percent {
-    font-size: 0.72rem;
-    color: var(--fg-muted);
-    min-width: 2.4rem;
-    text-align: right;
-    font-variant-numeric: tabular-nums;
   }
 
   .layout-toggle {

@@ -131,11 +131,13 @@ describe('FullPlayer', () => {
 
     const seek = within(dialog).getByLabelText('Seek');
     await fireEvent.input(seek, { target: { value: '60' } });
+    expect(api.seek).not.toHaveBeenCalled();
     await fireEvent.change(seek, { target: { value: '60' } });
     expect(api.seek).toHaveBeenCalledWith(60);
 
     const volume = within(dialog).getByLabelText('Volume');
     await fireEvent.input(volume, { target: { value: '70' } });
+    expect(api.setVolume).not.toHaveBeenCalled();
     await fireEvent.change(volume, { target: { value: '70' } });
     expect(api.setVolume).toHaveBeenCalledWith(70);
   });
