@@ -1,16 +1,16 @@
 <script lang="ts">
   import type { AppStore } from '../store.svelte';
-  import { coverUrl, durationSeconds, formatDuration, trackMetadataFacts } from '../api';
+  import { coverUrl, durationSeconds, trackMetadataFacts } from '../api';
+  import SeekBar from './SeekBar.svelte';
   import Visualizer from './Visualizer.svelte';
+  import VolumeControl from './VolumeControl.svelte';
 
   let { store }: { store: AppStore } = $props();
-
-  let scrub = $state<number | null>(null);
 
   const playback = $derived(store.status?.playback ?? null);
   const track = $derived(playback?.current ?? null);
   const duration = $derived(track ? durationSeconds(track.duration) : 0);
-  const position = $derived(scrub ?? playback?.position_secs ?? 0);
+  const position = $derived(playback?.position_secs ?? 0);
   const isPlaying = $derived(playback?.state === 'playing');
   const queueIndex = $derived(store.queue?.current ?? null);
   const queueLength = $derived(store.queue?.items.length ?? 0);
@@ -28,11 +28,6 @@
   $effect(() => {
     if (store.fullPlayerOpen) void store.loadTrackDetail(track);
   });
-
-  function commitSeek(value: number): void {
-    scrub = null;
-    void store.seek(value);
-  }
 
   function openGeekStats(): void {
     if (track) void store.openGeekStats(track);
@@ -151,25 +146,7 @@
     {/if}
 
     <div class="timeline">
-      <span class="time">{formatDuration(position)}</span>
-      <input
-        type="range"
-        min="0"
-        max={Math.max(duration, 1)}
-        step="1"
-        value={position}
-        disabled={!track || duration === 0}
-        aria-label="Seek"
-        aria-valuetext={`${formatDuration(position)} of ${formatDuration(duration)}`}
-        onpointerdown={(event) => {
-          scrub = Number(event.currentTarget.value);
-        }}
-        oninput={(event) => {
-          scrub = Number(event.currentTarget.value);
-        }}
-        onchange={(event) => commitSeek(Number(event.currentTarget.value))}
-      />
-      <span class="time">{formatDuration(duration)}</span>
+      <SeekBar variant="full" position={position} {duration} onseek={(value) => void store.seek(value)} />
     </div>
 
     <div class="transport">
@@ -208,20 +185,12 @@
     </div>
 
     <div class="volume">
-      <span aria-hidden="true">🔊</span>
-      <input
-        type="range"
-        min="0"
-        max="100"
-        step="1"
-        value={store.volume}
-        aria-label="Volume"
-        oninput={(event) => {
-          store.volume = Number(event.currentTarget.value);
-        }}
-        onchange={(event) => store.setVolume(Number(event.currentTarget.value))}
+      <VolumeControl
+        variant="full"
+        volume={store.volume}
+        oninput={(value) => (store.volume = value)}
+        onchange={(value) => store.setVolume(value)}
       />
-      <span class="percent">{store.volume}%</span>
     </div>
   </div>
 {/if}
@@ -450,26 +419,9 @@
   }
 
   .timeline {
-    display: flex;
-    align-items: center;
-    gap: 0.8rem;
     width: 100%;
     max-width: 1200px;
     margin: 0 auto;
-  }
-
-  .timeline input {
-    flex: 1;
-    height: 8px;
-    cursor: pointer;
-  }
-
-  .time {
-    min-width: 3.6rem;
-    text-align: center;
-    font-size: 0.82rem;
-    font-variant-numeric: tabular-nums;
-    color: var(--fg-muted);
   }
 
   .transport {
@@ -527,27 +479,6 @@
     font-size: 1.35rem;
   }
 
-  .volume {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.7rem;
-    padding-bottom: 0.2rem;
-  }
-
-  .volume input {
-    width: min(22rem, 60vw);
-    height: 6px;
-  }
-
-  .percent {
-    min-width: 3rem;
-    text-align: right;
-    font-size: 0.78rem;
-    font-variant-numeric: tabular-nums;
-    color: var(--fg-muted);
-  }
-
   @media (max-width: 800px) {
     .full-player {
       gap: 0.7rem;
@@ -578,10 +509,6 @@
     .big.primary {
       min-width: min(9rem, 70vw);
       font-size: 1.2rem;
-    }
-
-    .timeline input {
-      height: 6px;
     }
   }
 </style>

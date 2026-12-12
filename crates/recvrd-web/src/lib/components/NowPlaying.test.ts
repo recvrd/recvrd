@@ -145,11 +145,13 @@ describe('NowPlaying', () => {
     const seek = screen.getByLabelText('Seek');
     await fireEvent.input(seek, { target: { value: '60' } });
     expect(seek).toHaveValue('60');
+    expect(api.seek).not.toHaveBeenCalled();
     await fireEvent.change(seek, { target: { value: '60' } });
     expect(api.seek).toHaveBeenCalledWith(60);
 
     const volume = screen.getByLabelText('Volume');
     await fireEvent.input(volume, { target: { value: '70' } });
+    expect(api.setVolume).not.toHaveBeenCalled();
     await fireEvent.change(volume, { target: { value: '70' } });
     expect(api.setVolume).toHaveBeenCalledWith(70);
   });
