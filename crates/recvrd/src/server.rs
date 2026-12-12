@@ -402,16 +402,16 @@ fn cached_playlist_dto(group: &CachedPlaylist) -> Playlist {
     }
 }
 
+/// Build the API track for one cached track.
+fn cached_track_dto(track: &recvrd_core::Track) -> Track {
+    let mut track = api_track(track);
+    track.cached = true;
+    track
+}
+
 /// Build the API tracks for one cached group.
 fn cached_tracks_dto(tracks: &[recvrd_core::Track]) -> Vec<Track> {
-    tracks
-        .iter()
-        .map(|track| {
-            let mut track = api_track(track);
-            track.cached = true;
-            track
-        })
-        .collect()
+    tracks.iter().map(cached_track_dto).collect()
 }
 
 /// Return the cached playlists for a provider as playlist metadata.
@@ -610,16 +610,7 @@ async fn set_playback_mode<S: AudioSink + Send + 'static>(
     AxumPath(provider): AxumPath<String>,
     Json(request): Json<PlaybackModeRequest>,
 ) -> Result<Json<ProviderInfo>, ApiFailure> {
-    let Ok(provider) = provider.parse::<ProviderId>() else {
-        return Err(ApiFailure::not_found(format!(
-            "unknown provider {provider}"
-        )));
-    };
-    if !state.providers.contains(&provider) {
-        return Err(ApiFailure::not_found(format!(
-            "provider {provider} is not configured"
-        )));
-    }
+    let provider = path_provider(&state, &provider)?;
     if !PlaybackMode::supported_for(provider).contains(&request.mode) {
         return Err(ApiFailure::bad_request(format!(
             "provider {provider} does not support playback mode {}",
@@ -1230,6 +1221,22 @@ struct ProviderQuery {
     provider: Option<String>,
 }
 
+/// Parse and check a provider path parameter.
+fn path_provider<S: AudioSink + Send + 'static>(
+    state: &AppState<S>,
+    name: &str,
+) -> Result<ProviderId, ApiFailure> {
+    let Ok(provider) = name.parse::<ProviderId>() else {
+        return Err(ApiFailure::not_found(format!("unknown provider {name}")));
+    };
+    if !state.providers.contains(&provider) {
+        return Err(ApiFailure::not_found(format!(
+            "provider {provider} is not configured"
+        )));
+    }
+    Ok(provider)
+}
+
 /// Read the `provider` query parameter. A missing value means the
 /// default provider. An unknown name is a bad request.
 fn parse_provider(
@@ -1287,11 +1294,7 @@ fn cached_search_results<S: AudioSink + Send + 'static>(
                 || track.author.to_lowercase().contains(&needle)
                 || track.album.to_lowercase().contains(&needle)
         })
-        .map(|track| {
-            let mut track = api_track(track);
-            track.cached = true;
-            track
-        })
+        .map(cached_track_dto)
         .collect();
     let playlists = cached_playlists_from_tracks(state, provider, cached)
         .into_iter()
@@ -1340,32 +1343,33 @@ fn merge_cached_search_results(mut results: SearchResults, cached: SearchResults
     results
 }
 
+/// Map a provider error from a track lookup to an API failure.
+fn track_detail_failure(provider: ProviderId, error: impl std::fmt::Display) -> ApiFailure {
+    let error = error.to_string();
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("not found")
+        || lower.contains("not supported")
+        || lower.contains("not synced")
+    {
+        ApiFailure::not_found(format!("{provider}: {error}"))
+    } else {
+        ApiFailure::upstream(format!("{provider}: {error}"))
+    }
+}
+
 /// Load the full detail for one track.
 async fn track_detail<S: AudioSink + Send + 'static>(
     State(state): State<AppState<S>>,
     AxumPath((provider, track_id)): AxumPath<(String, String)>,
 ) -> Result<Json<TrackDetail>, ApiFailure> {
-    let Ok(provider) = provider.parse::<ProviderId>() else {
-        return Err(ApiFailure::not_found(format!(
-            "unknown provider {provider}"
-        )));
-    };
-    if !state.providers.contains(&provider) {
-        return Err(ApiFailure::not_found(format!(
-            "provider {provider} is not configured"
-        )));
-    }
+    let provider = path_provider(&state, &provider)?;
     if state.settings.offline() && offline_uses_cached_index(provider) {
         let track = state
             .cache
             .cached_tracks(provider)
             .into_iter()
             .find(|track| track.track_id == track_id)
-            .map(|track| {
-                let mut track = api_track(&track);
-                track.cached = true;
-                track
-            })
+            .map(|track| cached_track_dto(&track))
             .ok_or_else(|| {
                 ApiFailure::offline_unavailable(format!(
                     "track {provider}:{track_id} is not cached"
@@ -1380,17 +1384,7 @@ async fn track_detail<S: AudioSink + Send + 'static>(
         .music
         .track_detail(provider, &track_id)
         .await
-        .map_err(|error| {
-            let lower = error.to_ascii_lowercase();
-            if lower.contains("not found")
-                || lower.contains("not supported")
-                || lower.contains("not synced")
-            {
-                ApiFailure::not_found(format!("{provider}: {error}"))
-            } else {
-                ApiFailure::upstream(format!("{provider}: {error}"))
-            }
-        })?;
+        .map_err(|error| track_detail_failure(provider, error))?;
     state
         .cache
         .annotate_tracks(std::slice::from_mut(&mut detail.track));
@@ -1402,16 +1396,7 @@ async fn track_stats<S: AudioSink + Send + 'static>(
     State(state): State<AppState<S>>,
     AxumPath((provider, track_id)): AxumPath<(String, String)>,
 ) -> Result<Json<TrackStats>, ApiFailure> {
-    let Ok(provider) = provider.parse::<ProviderId>() else {
-        return Err(ApiFailure::not_found(format!(
-            "unknown provider {provider}"
-        )));
-    };
-    if !state.providers.contains(&provider) {
-        return Err(ApiFailure::not_found(format!(
-            "provider {provider} is not configured"
-        )));
-    }
+    let provider = path_provider(&state, &provider)?;
     let key = TrackKey::new(provider, track_id.clone());
     if !key.validate() {
         return Err(ApiFailure::bad_request(format!("invalid track ID {key}")));
@@ -1423,9 +1408,7 @@ async fn track_stats<S: AudioSink + Send + 'static>(
         .into_iter()
         .find(|track| track.track_id == track_id)
     {
-        let mut track = api_track(&track);
-        track.cached = true;
-        track
+        cached_track_dto(&track)
     } else {
         if state.settings.offline() && offline_uses_cached_index(provider) {
             return Err(ApiFailure::offline_unavailable(format!(
@@ -1436,17 +1419,7 @@ async fn track_stats<S: AudioSink + Send + 'static>(
             .music
             .track_detail(provider, &track_id)
             .await
-            .map_err(|error| {
-                let lower = error.to_ascii_lowercase();
-                if lower.contains("not found")
-                    || lower.contains("not supported")
-                    || lower.contains("not synced")
-                {
-                    ApiFailure::not_found(format!("{provider}: {error}"))
-                } else {
-                    ApiFailure::upstream(format!("{provider}: {error}"))
-                }
-            })?
+            .map_err(|error| track_detail_failure(provider, error))?
             .track
     };
 
@@ -1584,16 +1557,7 @@ async fn set_track_like<S: AudioSink + Send + 'static>(
     Json(request): Json<SetTrackLikeRequest>,
 ) -> Result<Json<OkResponse>, ApiFailure> {
     ensure_online(&state)?;
-    let Ok(provider) = provider.parse::<ProviderId>() else {
-        return Err(ApiFailure::not_found(format!(
-            "unknown provider {provider}"
-        )));
-    };
-    if !state.providers.contains(&provider) {
-        return Err(ApiFailure::not_found(format!(
-            "provider {provider} is not configured"
-        )));
-    }
+    let provider = path_provider(&state, &provider)?;
     if !provider.validate_id(&track_id) {
         return Err(ApiFailure::bad_request(format!(
             "invalid track ID {provider}:{track_id}"
@@ -1948,18 +1912,9 @@ async fn cached_tracks<S: AudioSink + Send + 'static>(
     Query(query): Query<ProviderQuery>,
 ) -> Result<Json<Vec<Track>>, ApiFailure> {
     let provider = parse_provider(query.provider, &state.providers)?;
-    Ok(Json(
-        state
-            .cache
-            .cached_tracks(provider)
-            .iter()
-            .map(|track| {
-                let mut track = api_track(track);
-                track.cached = true;
-                track
-            })
-            .collect(),
-    ))
+    Ok(Json(cached_tracks_dto(
+        &state.cache.cached_tracks(provider),
+    )))
 }
 
 /// List the cached playlists for one provider, grouped by
@@ -3479,14 +3434,54 @@ mod tests {
             .unwrap();
         assert_eq!(providers.as_array().unwrap().len(), 2);
 
-        let response = client
-            .get(format!("{base}/api/tracks/podverse/YvIRJrjZVe"))
+        for path in [
+            "/api/tracks/podverse/YvIRJrjZVe",
+            "/api/tracks/podverse/YvIRJrjZVe/stats",
+        ] {
+            let response = client.get(format!("{base}{path}")).send().await.unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+            let body: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(body["error"]["code"], "not_found");
+            assert_eq!(
+                body["error"]["message"],
+                "provider podverse is not configured"
+            );
+        }
+
+        let unknown = client
+            .get(format!("{base}/api/tracks/tidal/YvIRJrjZVe/stats"))
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
-        let body: serde_json::Value = response.json().await.unwrap();
-        assert_eq!(body["error"]["code"], "not_found");
+        assert_eq!(unknown.status(), reqwest::StatusCode::NOT_FOUND);
+        let body: serde_json::Value = unknown.json().await.unwrap();
+        assert_eq!(body["error"]["message"], "unknown provider tidal");
+
+        let like = client
+            .put(format!("{base}/api/tracks/podverse/YvIRJrjZVe/like"))
+            .json(&serde_json::json!({"liked": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(like.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let unknown_mode = client
+            .put(format!("{base}/api/providers/tidal/playback"))
+            .json(&serde_json::json!({"mode": "stream"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown_mode.status(), reqwest::StatusCode::NOT_FOUND);
+        let body: serde_json::Value = unknown_mode.json().await.unwrap();
+        assert_eq!(body["error"]["message"], "unknown provider tidal");
+
+        let mode = client
+            .put(format!("{base}/api/providers/podverse/playback"))
+            .json(&serde_json::json!({"mode": "stream"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mode.status(), reqwest::StatusCode::NOT_FOUND);
         server.abort();
     }
 
