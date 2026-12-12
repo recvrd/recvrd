@@ -7,25 +7,17 @@
 //!
 //! ListenBrainz needs one user token. The daemon never ships a token.
 
-use crate::scrobble::duration_secs;
+use crate::scrobble::{RETRY_DELAY, ScrobbleClient, ScrobbleError, ScrobbleWorker, duration_secs};
 use recvrd_core::{ListenBrainzConfig, ScrobbleEvent, Track};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 use tokio::sync::broadcast;
 
 /// The ListenBrainz submit endpoint.
 const API_URL: &str = "https://api.listenbrainz.org/1/submit-listens";
-/// Delay before a failed call or an offline queue tries again.
-const RETRY_DELAY: Duration = Duration::from_secs(30);
-/// Maximum queued scrobbles. The oldest leaves when the queue is full.
-const MAX_QUEUED: usize = 1000;
 /// Request timeout. ListenBrainz answers fast, or the call is a retry.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -44,152 +36,13 @@ pub fn start(
         return false;
     };
     log::info!("ListenBrainz scrobbling is on");
-    start_worker(
+    ScrobbleWorker::start(
         ListenBrainzClient::new(API_URL.to_string(), token.to_string()),
         offline,
         RETRY_DELAY,
         events,
     );
     true
-}
-
-/// Start the worker with a client and a retry delay. Tests use a
-/// local server and a short delay.
-fn start_worker(
-    client: ListenBrainzClient,
-    offline: Arc<AtomicBool>,
-    retry_delay: Duration,
-    events: broadcast::Receiver<ScrobbleEvent>,
-) {
-    tokio::spawn(
-        ListenBrainzWorker {
-            client,
-            offline,
-            events,
-            queue: VecDeque::new(),
-            retry_delay,
-            retry_at: None,
-        }
-        .run(),
-    );
-}
-
-/// A queued scrobble with its original start time.
-type QueuedScrobble = (Track, u64);
-
-struct ListenBrainzWorker {
-    client: ListenBrainzClient,
-    offline: Arc<AtomicBool>,
-    events: broadcast::Receiver<ScrobbleEvent>,
-    queue: VecDeque<QueuedScrobble>,
-    retry_delay: Duration,
-    retry_at: Option<Instant>,
-}
-
-impl ListenBrainzWorker {
-    async fn run(mut self) {
-        loop {
-            self.flush().await;
-            let mut wait = self
-                .retry_at
-                .map(|at| at.saturating_duration_since(Instant::now()))
-                .unwrap_or(self.retry_delay);
-            // Check a waiting queue and offline mode more often, so a
-            // reconnect flush starts within one second.
-            if self.offline.load(Ordering::SeqCst) || !self.queue.is_empty() {
-                wait = wait.min(Duration::from_secs(1));
-            }
-            match tokio::time::timeout(wait, self.events.recv()).await {
-                Ok(Ok(event)) => self.handle(event).await,
-                Ok(Err(broadcast::error::RecvError::Lagged(count))) => {
-                    log::warn!("the ListenBrainz worker lagged by {count} events");
-                }
-                Ok(Err(broadcast::error::RecvError::Closed)) => return,
-                Err(_) => {}
-            }
-        }
-    }
-
-    async fn handle(&mut self, event: ScrobbleEvent) {
-        match event {
-            ScrobbleEvent::NowPlaying { track, .. } => {
-                if self.offline.load(Ordering::SeqCst) {
-                    return;
-                }
-                if let Err(error) = self.client.now_playing(&track).await {
-                    log::warn!("ListenBrainz now-playing failed: {error}");
-                }
-            }
-            ScrobbleEvent::Scrobble { track, started_at } => {
-                if self.offline.load(Ordering::SeqCst) {
-                    self.enqueue(track, started_at);
-                    return;
-                }
-                match self.client.scrobble(&track, started_at).await {
-                    Ok(()) => {}
-                    Err(ScrobbleError::Permanent(message)) => {
-                        log::warn!("ListenBrainz rejected a scrobble: {message}");
-                    }
-                    Err(ScrobbleError::Retry(message)) => {
-                        log::warn!("ListenBrainz scrobble failed: {message}");
-                        self.enqueue(track, started_at);
-                        self.retry_at = Some(Instant::now() + self.retry_delay);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Send every queued scrobble in order. A failed call stops the
-    /// pass and sets the next retry time.
-    async fn flush(&mut self) {
-        if self.offline.load(Ordering::SeqCst) {
-            return;
-        }
-        if self.retry_at.is_some_and(|at| Instant::now() < at) {
-            return;
-        }
-        while let Some((track, started_at)) = self.queue.pop_front() {
-            match self.client.scrobble(&track, started_at).await {
-                Ok(()) => {}
-                Err(ScrobbleError::Permanent(message)) => {
-                    log::warn!("ListenBrainz rejected a queued scrobble: {message}");
-                }
-                Err(ScrobbleError::Retry(message)) => {
-                    log::warn!("ListenBrainz queued scrobble failed: {message}");
-                    self.queue.push_front((track, started_at));
-                    self.retry_at = Some(Instant::now() + self.retry_delay);
-                    return;
-                }
-            }
-        }
-        self.retry_at = None;
-    }
-
-    fn enqueue(&mut self, track: Track, started_at: u64) {
-        if self.queue.len() >= MAX_QUEUED {
-            self.queue.pop_front();
-            log::warn!("the ListenBrainz scrobble queue is full; dropped the oldest play");
-        }
-        self.queue.push_back((track, started_at));
-    }
-}
-
-/// A failure from a ListenBrainz call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ScrobbleError {
-    /// The call may succeed later.
-    Retry(String),
-    /// The call will not succeed with the same input.
-    Permanent(String),
-}
-
-impl std::fmt::Display for ScrobbleError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Retry(message) | Self::Permanent(message) => f.write_str(message),
-        }
-    }
 }
 
 /// A ListenBrainz API client.
@@ -210,14 +63,6 @@ impl ListenBrainzClient {
             base_url,
             token,
         }
-    }
-
-    async fn now_playing(&self, track: &Track) -> Result<(), ScrobbleError> {
-        self.submit("playing_now", None, track).await
-    }
-
-    async fn scrobble(&self, track: &Track, started_at: u64) -> Result<(), ScrobbleError> {
-        self.submit("single", Some(started_at), track).await
     }
 
     async fn submit(
@@ -267,6 +112,21 @@ impl ListenBrainzClient {
     }
 }
 
+#[async_trait::async_trait]
+impl ScrobbleClient for ListenBrainzClient {
+    fn name(&self) -> &'static str {
+        "ListenBrainz"
+    }
+
+    async fn now_playing(&self, track: &Track) -> Result<(), ScrobbleError> {
+        self.submit("playing_now", None, track).await
+    }
+
+    async fn scrobble(&self, track: &Track, started_at: u64) -> Result<(), ScrobbleError> {
+        self.submit("single", Some(started_at), track).await
+    }
+}
+
 /// The track fields for a ListenBrainz call. ListenBrainz needs an
 /// artist and a title; a track without them cannot scrobble.
 fn track_metadata(track: &Track) -> Result<Value, ScrobbleError> {
@@ -293,7 +153,7 @@ fn track_metadata(track: &Track) -> Result<Value, ScrobbleError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, atomic::Ordering};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -437,7 +297,7 @@ mod tests {
         let client = client(base_url);
         let offline = Arc::new(AtomicBool::new(true));
         let (sender, events) = broadcast::channel(16);
-        start_worker(client, offline.clone(), Duration::from_millis(10), events);
+        ScrobbleWorker::start(client, offline.clone(), Duration::from_millis(10), events);
 
         sender
             .send(ScrobbleEvent::Scrobble {
@@ -501,7 +361,7 @@ mod tests {
         });
         let client = client(format!("http://{address}/1/submit-listens"));
         let (sender, events) = broadcast::channel(16);
-        start_worker(
+        ScrobbleWorker::start(
             client,
             Arc::new(AtomicBool::new(false)),
             Duration::from_millis(10),
