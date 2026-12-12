@@ -9,24 +9,16 @@
 //! an API key, an API secret, and a session key. The daemon never
 //! ships a key.
 
-use crate::scrobble::duration_secs;
+use crate::scrobble::{RETRY_DELAY, ScrobbleClient, ScrobbleError, ScrobbleWorker, duration_secs};
 use recvrd_core::{LastfmConfig, ScrobbleEvent, Track};
 use std::{
-    collections::VecDeque,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 use tokio::sync::broadcast;
 
 /// The Last.fm API endpoint.
 const API_URL: &str = "https://ws.audioscrobbler.com/2.0/";
-/// Delay before a failed call or an offline queue tries again.
-const RETRY_DELAY: Duration = Duration::from_secs(30);
-/// Maximum queued scrobbles. The oldest leaves when the queue is full.
-const MAX_QUEUED: usize = 1000;
 /// Request timeout. Last.fm answers fast, or the call is a retry.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -47,147 +39,8 @@ pub fn start(
         return false;
     };
     log::info!("Last.fm scrobbling is on");
-    start_worker(client, offline, RETRY_DELAY, events);
+    ScrobbleWorker::start(client, offline, RETRY_DELAY, events);
     true
-}
-
-/// Start the worker with a client and a retry delay. Tests use a
-/// local server and a short delay.
-fn start_worker(
-    client: LastfmClient,
-    offline: Arc<AtomicBool>,
-    retry_delay: Duration,
-    events: broadcast::Receiver<ScrobbleEvent>,
-) {
-    tokio::spawn(
-        LastfmWorker {
-            client,
-            offline,
-            events,
-            queue: VecDeque::new(),
-            retry_delay,
-            retry_at: None,
-        }
-        .run(),
-    );
-}
-
-/// A queued scrobble with its original start time.
-type QueuedScrobble = (Track, u64);
-
-struct LastfmWorker {
-    client: LastfmClient,
-    offline: Arc<AtomicBool>,
-    events: broadcast::Receiver<ScrobbleEvent>,
-    queue: VecDeque<QueuedScrobble>,
-    retry_delay: Duration,
-    retry_at: Option<Instant>,
-}
-
-impl LastfmWorker {
-    async fn run(mut self) {
-        loop {
-            self.flush().await;
-            let mut wait = self
-                .retry_at
-                .map(|at| at.saturating_duration_since(Instant::now()))
-                .unwrap_or(self.retry_delay);
-            // Check a waiting queue and offline mode more often, so a
-            // reconnect flush starts within one second.
-            if self.offline.load(Ordering::SeqCst) || !self.queue.is_empty() {
-                wait = wait.min(Duration::from_secs(1));
-            }
-            match tokio::time::timeout(wait, self.events.recv()).await {
-                Ok(Ok(event)) => self.handle(event).await,
-                Ok(Err(broadcast::error::RecvError::Lagged(count))) => {
-                    log::warn!("the Last.fm worker lagged by {count} events");
-                }
-                Ok(Err(broadcast::error::RecvError::Closed)) => return,
-                Err(_) => {}
-            }
-        }
-    }
-
-    async fn handle(&mut self, event: ScrobbleEvent) {
-        match event {
-            ScrobbleEvent::NowPlaying { track, started_at } => {
-                if self.offline.load(Ordering::SeqCst) {
-                    return;
-                }
-                if let Err(error) = self.client.now_playing(&track, started_at).await {
-                    log::warn!("Last.fm now-playing failed: {error}");
-                }
-            }
-            ScrobbleEvent::Scrobble { track, started_at } => {
-                if self.offline.load(Ordering::SeqCst) {
-                    self.enqueue(track, started_at);
-                    return;
-                }
-                match self.client.scrobble(&track, started_at).await {
-                    Ok(()) => {}
-                    Err(ScrobbleError::Permanent(message)) => {
-                        log::warn!("Last.fm rejected a scrobble: {message}");
-                    }
-                    Err(ScrobbleError::Retry(message)) => {
-                        log::warn!("Last.fm scrobble failed: {message}");
-                        self.enqueue(track, started_at);
-                        self.retry_at = Some(Instant::now() + self.retry_delay);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Send every queued scrobble in order. A failed call stops the
-    /// pass and sets the next retry time.
-    async fn flush(&mut self) {
-        if self.offline.load(Ordering::SeqCst) {
-            return;
-        }
-        if self.retry_at.is_some_and(|at| Instant::now() < at) {
-            return;
-        }
-        while let Some((track, started_at)) = self.queue.pop_front() {
-            match self.client.scrobble(&track, started_at).await {
-                Ok(()) => {}
-                Err(ScrobbleError::Permanent(message)) => {
-                    log::warn!("Last.fm rejected a queued scrobble: {message}");
-                }
-                Err(ScrobbleError::Retry(message)) => {
-                    log::warn!("Last.fm queued scrobble failed: {message}");
-                    self.queue.push_front((track, started_at));
-                    self.retry_at = Some(Instant::now() + self.retry_delay);
-                    return;
-                }
-            }
-        }
-        self.retry_at = None;
-    }
-
-    fn enqueue(&mut self, track: Track, started_at: u64) {
-        if self.queue.len() >= MAX_QUEUED {
-            self.queue.pop_front();
-            log::warn!("the Last.fm scrobble queue is full; dropped the oldest play");
-        }
-        self.queue.push_back((track, started_at));
-    }
-}
-
-/// A failure from a Last.fm call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ScrobbleError {
-    /// The call may succeed later.
-    Retry(String),
-    /// The call will not succeed with the same input.
-    Permanent(String),
-}
-
-impl std::fmt::Display for ScrobbleError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Retry(message) | Self::Permanent(message) => f.write_str(message),
-        }
-    }
 }
 
 /// A Last.fm API client.
@@ -235,19 +88,6 @@ impl LastfmClient {
         }
     }
 
-    async fn now_playing(&self, track: &Track, _started_at: u64) -> Result<(), ScrobbleError> {
-        let mut params = self.base_params("track.updateNowPlaying");
-        params.extend(track_params(track)?);
-        self.post(params).await
-    }
-
-    async fn scrobble(&self, track: &Track, started_at: u64) -> Result<(), ScrobbleError> {
-        let mut params = self.base_params("track.scrobble");
-        params.extend(track_params(track)?);
-        params.push(("timestamp".to_string(), started_at.to_string()));
-        self.post(params).await
-    }
-
     fn base_params(&self, method: &str) -> Vec<(String, String)> {
         vec![
             ("method".to_string(), method.to_string()),
@@ -285,6 +125,26 @@ impl LastfmClient {
             return Err(classify_error(code, message));
         }
         Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl ScrobbleClient for LastfmClient {
+    fn name(&self) -> &'static str {
+        "Last.fm"
+    }
+
+    async fn now_playing(&self, track: &Track) -> Result<(), ScrobbleError> {
+        let mut params = self.base_params("track.updateNowPlaying");
+        params.extend(track_params(track)?);
+        self.post(params).await
+    }
+
+    async fn scrobble(&self, track: &Track, started_at: u64) -> Result<(), ScrobbleError> {
+        let mut params = self.base_params("track.scrobble");
+        params.extend(track_params(track)?);
+        params.push(("timestamp".to_string(), started_at.to_string()));
+        self.post(params).await
     }
 }
 
@@ -335,7 +195,7 @@ fn classify_error(code: i64, message: &str) -> ScrobbleError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, atomic::Ordering};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -450,7 +310,7 @@ mod tests {
         let (base_url, requests, server) = mock_server("{}").await;
         let client = client(base_url);
 
-        client.now_playing(&track(), 1_700_000_000).await.unwrap();
+        client.now_playing(&track()).await.unwrap();
         client.scrobble(&track(), 1_700_000_000).await.unwrap();
 
         assert!(wait_for(|| requests.lock().unwrap().len() == 2).await);
@@ -476,7 +336,7 @@ mod tests {
         let client = client(base_url);
         let offline = Arc::new(AtomicBool::new(true));
         let (sender, events) = broadcast::channel(16);
-        start_worker(client, offline.clone(), Duration::from_millis(10), events);
+        ScrobbleWorker::start(client, offline.clone(), Duration::from_millis(10), events);
 
         sender
             .send(ScrobbleEvent::Scrobble {
@@ -539,7 +399,7 @@ mod tests {
         });
         let client = client(format!("http://{address}/2.0/"));
         let (sender, events) = broadcast::channel(16);
-        start_worker(
+        ScrobbleWorker::start(
             client,
             Arc::new(AtomicBool::new(false)),
             Duration::from_millis(10),
