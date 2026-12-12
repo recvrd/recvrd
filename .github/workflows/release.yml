@@ -74,15 +74,7 @@ jobs:
 
       - name: Check the Linux audio backend
         if: runner.os == 'Linux'
-        run: |
-          if cargo tree -i alsa-sys --target ${{ matrix.target }} 2>/dev/null | grep -q 'alsa-sys'; then
-            echo "alsa-sys is still in the Linux dependency graph"
-            exit 1
-          fi
-          if ldd "target/${{ matrix.target }}/release/recvrd" | grep -q libasound; then
-            echo "the Linux binary links libasound"
-            exit 1
-          fi
+        run: ./scripts/check-audio-deps.sh linux "${{ matrix.target }}" "target/${{ matrix.target }}/release/recvrd"
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
