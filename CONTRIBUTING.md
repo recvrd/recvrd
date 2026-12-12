@@ -35,6 +35,11 @@ Never commit `headers.txt`, `account_id.txt`, browser cookies, or logs that
 contain them. Use `RECVRD_HEADERS` to point tests at a file outside the
 repository.
 
+## Security reports
+
+Do not report a vulnerability in a public issue. See [SECURITY.md](SECURITY.md)
+for the private reporting process.
+
 ## Scope
 
 This project is a fork of [ytermusic](https://github.com/ccgauche/ytermusic).
