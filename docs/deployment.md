@@ -143,12 +143,19 @@ To enable the Podverse provider, set `RECVRD_PODVERSE_URL` to the API base and
 an optional `RECVRD_PODVERSE_TOKEN`. Do not put the token in a world-readable
 file.
 
+To enable the TIDAL provider, set `RECVRD_TIDAL_CLIENT_ID` and
+`RECVRD_TIDAL_CLIENT_SECRET` with your own credentials. Recvrd ships no
+default pair. Do not put the secret in a world-readable file. Log in from
+the web UI after the daemon starts. The session file lives in the state
+directory with owner-only permissions.
+
 Playback modes are chosen at runtime with
 `PUT /api/providers/{provider}/playback` and saved in
 `~/.config/recvrd/settings.toml`. The daemon owns that file: it rewrites it
 atomically and quarantines a corrupt file as `settings.toml.bad`. The defaults
 are `download` for YouTube and RSS and `stream_then_download` for Podverse.
-RSS and Podverse can also use `stream` to play without caching.
+RSS and Podverse can also use `stream` to play without caching. TIDAL
+supports only `stream`.
 
 ### Smoke tests
 

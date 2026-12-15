@@ -19,6 +19,7 @@
   import QueueView from './lib/components/QueueView.svelte';
   import SearchPalette from './lib/components/SearchPalette.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
+  import TidalLoginBanner from './lib/components/TidalLoginBanner.svelte';
   import ToastHost from './lib/components/ToastHost.svelte';
 
   let { store = appStore }: { store?: AppStore } = $props();
@@ -157,7 +158,15 @@
     error={store.error}
     onretry={() => store.retryConnection()}
   />
-  <AuthBanner {auth} providerName={store.activeProviderName} />
+  {#if store.activeProvider === 'tidal'}
+    <TidalLoginBanner
+      login={store.tidalLogin}
+      onlogin={() => void store.startTidalLogin()}
+      onlogout={() => void store.logoutTidal()}
+    />
+  {:else}
+    <AuthBanner {auth} providerName={store.activeProviderName} />
+  {/if}
 
   {#if store.error && store.connection === 'online'}
     <div class="error-banner" role="alert">

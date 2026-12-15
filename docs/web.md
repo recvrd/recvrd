@@ -106,6 +106,13 @@ The full player loads `GET /api/tracks/{provider}/{track_id}` when the track
 belongs to Podverse and shows the description in a collapsible block. Search
 and queue responses never include the full description.
 
+With the TIDAL provider configured, it appears last in the selector. A
+banner offers the device login. It shows the verification link and code
+while the login is pending. It offers logout after login. Search returns
+tracks, albums and playlists. The library lists favorite tracks first,
+then the user playlists. TIDAL has no playback mode selector. It streams
+only.
+
 A Podverse playlist shows *Also in RSS* when an RSS feed uses the same feed
 URL. The search palette and playlist header show this action. Select the action
 to open the RSS copy. The RSS and Podverse copies keep separate downloads,

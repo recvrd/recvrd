@@ -3,17 +3,18 @@
 //! which fans out to YouTube or RSS by provider.
 
 use async_trait::async_trait;
-use common_structs::{ProviderId, TrackKey};
+use common_structs::{ProviderId, TrackKey, TrackSource};
 use download_manager::{DownloadError, TrackDownloader};
 use provider_local::LocalProvider;
 use provider_podverse::PodverseProvider;
 use provider_rss::RssProvider;
+use provider_tidal::TidalProvider;
 use provider_youtube::{AUTH_EXPIRED_MESSAGE, YoutubeMusicApi, YoutubeMusicError, connect};
 use recvrd_api::{
     AuthStatus, CreatePlaylistRequest, MusicApi, Playlist, PlaylistDetail, PlaylistEditError,
     SearchResults, Track, TrackDetail, UpdatePlaylistRequest,
 };
-use recvrd_core::{Auth, CoverFetcher, Track as CoreTrack};
+use recvrd_core::{Auth, CoverFetcher, SourceResolver, Track as CoreTrack};
 use std::{
     path::Path,
     sync::{
@@ -41,6 +42,7 @@ pub struct ReloadableMusicApi {
     rss: Arc<RssProvider>,
     podverse: Option<Arc<PodverseProvider>>,
     local: Option<Arc<LocalProvider>>,
+    tidal: Option<Arc<TidalProvider>>,
     offline: Arc<AtomicBool>,
     inner: RwLock<Option<Arc<dyn MusicApi>>>,
     /// Auth state learned while connecting. A failed login is sticky
@@ -57,6 +59,7 @@ impl ReloadableMusicApi {
         rss: Arc<RssProvider>,
         podverse: Option<Arc<PodverseProvider>>,
         local: Option<Arc<LocalProvider>>,
+        tidal: Option<Arc<TidalProvider>>,
         offline: Arc<AtomicBool>,
     ) -> Self {
         Self {
@@ -65,6 +68,7 @@ impl ReloadableMusicApi {
             rss,
             podverse,
             local,
+            tidal,
             offline,
             inner: RwLock::new(None),
             auth_override: std::sync::Mutex::new(None),
@@ -95,6 +99,11 @@ impl ReloadableMusicApi {
                 .clone()
                 .map(|provider| provider as Arc<dyn MusicApi>)
                 .ok_or_else(|| "local music is not configured".to_string()),
+            ProviderId::Tidal => self
+                .tidal
+                .clone()
+                .map(|provider| provider as Arc<dyn MusicApi>)
+                .ok_or_else(|| "TIDAL is not configured".to_string()),
         }
     }
 
@@ -155,6 +164,7 @@ impl ReloadableMusicApi {
             self.rss.clone(),
             self.podverse.clone(),
             self.local.clone(),
+            self.tidal.clone(),
         ));
         *guard = Some(composite.clone());
         Ok(composite)
@@ -164,6 +174,14 @@ impl ReloadableMusicApi {
 #[async_trait]
 impl MusicApi for ReloadableMusicApi {
     fn auth_status(&self, provider: ProviderId) -> Option<AuthStatus> {
+        // Non-YouTube providers answer direct. The YouTube
+        // client must not gate their auth state.
+        if provider != ProviderId::Youtube
+            && let Ok(api) = self.route(provider)
+            && let Some(status) = api.auth_status(provider)
+        {
+            return Some(status);
+        }
         if let Ok(inner) = self.inner.try_read()
             && let Some(api) = inner.as_ref()
             && let Some(status) = api.auth_status(provider)
@@ -209,6 +227,9 @@ impl MusicApi for ReloadableMusicApi {
 
     async fn set_offline(&self, enabled: bool) -> Result<(), String> {
         self.offline.store(enabled, Ordering::SeqCst);
+        if let Some(tidal) = &self.tidal {
+            tidal.set_offline(enabled).await?;
+        }
         if enabled {
             return Ok(());
         }
@@ -305,6 +326,7 @@ pub struct CompositeMusicApi {
     rss: Arc<RssProvider>,
     podverse: Option<Arc<PodverseProvider>>,
     local: Option<Arc<LocalProvider>>,
+    tidal: Option<Arc<TidalProvider>>,
 }
 
 impl CompositeMusicApi {
@@ -313,12 +335,14 @@ impl CompositeMusicApi {
         rss: Arc<RssProvider>,
         podverse: Option<Arc<PodverseProvider>>,
         local: Option<Arc<LocalProvider>>,
+        tidal: Option<Arc<TidalProvider>>,
     ) -> Self {
         Self {
             youtube,
             rss,
             podverse,
             local,
+            tidal,
         }
     }
 
@@ -336,6 +360,11 @@ impl CompositeMusicApi {
                 .clone()
                 .map(|provider| provider as Arc<dyn MusicApi>)
                 .ok_or_else(|| "local music is not configured".to_string()),
+            ProviderId::Tidal => self
+                .tidal
+                .clone()
+                .map(|provider| provider as Arc<dyn MusicApi>)
+                .ok_or_else(|| "TIDAL is not configured".to_string()),
         }
     }
 }
@@ -434,6 +463,7 @@ pub struct CompositeDownloader {
     youtube: Arc<dyn TrackDownloader>,
     rss: Arc<RssProvider>,
     podverse: Option<Arc<PodverseProvider>>,
+    tidal: Option<Arc<TidalProvider>>,
 }
 
 impl CompositeDownloader {
@@ -441,11 +471,13 @@ impl CompositeDownloader {
         youtube: Arc<dyn TrackDownloader>,
         rss: Arc<RssProvider>,
         podverse: Option<Arc<PodverseProvider>>,
+        tidal: Option<Arc<TidalProvider>>,
     ) -> Self {
         Self {
             youtube,
             rss,
             podverse,
+            tidal,
         }
     }
 
@@ -458,6 +490,12 @@ impl CompositeDownloader {
                 .clone()
                 .map(|provider| provider as Arc<dyn TrackDownloader>),
             ProviderId::Local => None,
+            // The TIDAL backend refuses every download. TIDAL
+            // audio streams only.
+            ProviderId::Tidal => self
+                .tidal
+                .clone()
+                .map(|provider| provider as Arc<dyn TrackDownloader>),
         }
     }
 }
@@ -493,6 +531,7 @@ pub struct CompositeCoverFetcher {
     rss: Arc<RssProvider>,
     podverse: Option<Arc<PodverseProvider>>,
     local: Option<Arc<LocalProvider>>,
+    tidal: Option<Arc<TidalProvider>>,
 }
 
 impl CompositeCoverFetcher {
@@ -501,12 +540,14 @@ impl CompositeCoverFetcher {
         rss: Arc<RssProvider>,
         podverse: Option<Arc<PodverseProvider>>,
         local: Option<Arc<LocalProvider>>,
+        tidal: Option<Arc<TidalProvider>>,
     ) -> Self {
         Self {
             youtube,
             rss,
             podverse,
             local,
+            tidal,
         }
     }
 }
@@ -519,6 +560,32 @@ impl CoverFetcher for CompositeCoverFetcher {
             ProviderId::Rss => self.rss.fetch(key).await,
             ProviderId::Podverse => self.podverse.as_ref()?.fetch(key).await,
             ProviderId::Local => self.local.as_ref()?.fetch(key).await,
+            ProviderId::Tidal => self.tidal.as_ref()?.fetch(key).await,
+        }
+    }
+}
+
+/// The play-time source resolver. TIDAL tracks resolve a fresh
+/// stream URL here. Other tracks keep the source they carry.
+pub struct CompositeSourceResolver {
+    tidal: Option<Arc<TidalProvider>>,
+}
+
+impl CompositeSourceResolver {
+    pub fn new(tidal: Option<Arc<TidalProvider>>) -> Self {
+        Self { tidal }
+    }
+}
+
+#[async_trait]
+impl SourceResolver for CompositeSourceResolver {
+    async fn resolve(&self, track: &CoreTrack) -> Result<Option<TrackSource>, String> {
+        if track.provider != ProviderId::Tidal {
+            return Ok(None);
+        }
+        match &self.tidal {
+            Some(tidal) => tidal.resolve(track).await,
+            None => Err("TIDAL is not configured".to_string()),
         }
     }
 }
@@ -611,8 +678,13 @@ mod tests {
 
     #[tokio::test]
     async fn reads_route_by_provider_and_edits_stay_on_youtube() {
-        let composite =
-            CompositeMusicApi::new(Arc::new(NamedApi { name: "youtube" }), rss(), None, None);
+        let composite = CompositeMusicApi::new(
+            Arc::new(NamedApi { name: "youtube" }),
+            rss(),
+            None,
+            None,
+            None,
+        );
         let youtube = composite.playlists(ProviderId::Youtube).await.unwrap();
         assert_eq!(youtube[0].id, "youtube");
         // RSS has no feeds yet, so its list is empty.
@@ -682,14 +754,20 @@ mod tests {
             rss(),
             Some(podverse),
             None,
+            None,
         );
         let lists = composite.playlists(ProviderId::Podverse).await.unwrap();
         assert_eq!(lists.len(), 1);
         assert_eq!(lists[0].id, "LJ24O9e4mv");
         assert_eq!(lists[0].name, "Rock The Halls");
         mock.abort();
-        let unconfigured =
-            CompositeMusicApi::new(Arc::new(NamedApi { name: "youtube" }), rss(), None, None);
+        let unconfigured = CompositeMusicApi::new(
+            Arc::new(NamedApi { name: "youtube" }),
+            rss(),
+            None,
+            None,
+            None,
+        );
         assert!(unconfigured.playlists(ProviderId::Podverse).await.is_err());
     }
 
@@ -698,7 +776,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("rss-feeds.json");
         let provider = Arc::new(RssProvider::new(store));
-        let composite = CompositeDownloader::new(Arc::new(NamedDownloader), provider.clone(), None);
+        let composite =
+            CompositeDownloader::new(Arc::new(NamedDownloader), provider.clone(), None, None);
         let rss_track = CoreTrack {
             provider: ProviderId::Rss,
             track_id: "0123456789abcdef0123456789abcdef".to_string(),
@@ -726,6 +805,7 @@ mod tests {
             rss(),
             None,
             None,
+            None,
             Arc::new(AtomicBool::new(true)),
         );
         let error = api.search(ProviderId::Youtube, "test").await.unwrap_err();
@@ -739,6 +819,7 @@ mod tests {
             None,
             None,
             rss(),
+            None,
             None,
             None,
             Arc::new(AtomicBool::new(false)),
@@ -756,6 +837,7 @@ mod tests {
             None,
             None,
             rss(),
+            None,
             None,
             None,
             Arc::new(AtomicBool::new(false)),

@@ -98,6 +98,93 @@ pub struct LocalConfig {
     pub music_dir: Option<PathBuf>,
 }
 
+/// The TIDAL audio quality to request. The MVP caps quality at
+/// lossless. Hi-res needs segmented DASH playback, which is later
+/// work.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum TidalQuality {
+    /// AAC at 96 kbit/s.
+    #[serde(rename = "LOW", alias = "low")]
+    Low,
+    /// AAC at 320 kbit/s.
+    #[serde(rename = "HIGH", alias = "high")]
+    High,
+    /// FLAC at CD quality. The default.
+    #[default]
+    #[serde(rename = "LOSSLESS", alias = "lossless")]
+    Lossless,
+}
+
+impl TidalQuality {
+    /// The quality name the TIDAL API expects.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Low => "LOW",
+            Self::High => "HIGH",
+            Self::Lossless => "LOSSLESS",
+        }
+    }
+
+    /// The next lower quality, for fallback. `None` at the bottom.
+    pub const fn lower(&self) -> Option<Self> {
+        match self {
+            Self::Lossless => Some(Self::High),
+            Self::High => Some(Self::Low),
+            Self::Low => None,
+        }
+    }
+
+    /// Parse a quality name. The parse accepts any letter case.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_uppercase().as_str() {
+            "LOW" => Some(Self::Low),
+            "HIGH" => Some(Self::High),
+            "LOSSLESS" => Some(Self::Lossless),
+            _ => None,
+        }
+    }
+}
+
+/// TIDAL provider configuration. The user supplies the client
+/// credentials. Recvrd ships no default pair. The provider is
+/// hidden until both values are set.
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct TidalConfig {
+    /// The client ID the user supplies.
+    pub client_id: Option<String>,
+    /// The client secret the user supplies.
+    pub client_secret: Option<String>,
+    /// The audio quality to request. The default is lossless.
+    pub quality: TidalQuality,
+}
+
+impl TidalConfig {
+    /// True when the user set both credential values.
+    pub fn is_configured(&self) -> bool {
+        self.client_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+            && self
+                .client_secret
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+    }
+}
+
+impl std::fmt::Debug for TidalConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TidalConfig")
+            .field("client_id", &self.client_id.as_ref().map(|_| "<redacted>"))
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("quality", &self.quality)
+            .finish()
+    }
+}
+
 /// Audio output configuration.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -147,6 +234,8 @@ pub struct DaemonConfig {
     pub audio: AudioConfig,
     /// Local-files provider configuration.
     pub local: LocalConfig,
+    /// TIDAL provider configuration.
+    pub tidal: TidalConfig,
 }
 
 impl Default for DaemonConfig {
@@ -166,6 +255,7 @@ impl Default for DaemonConfig {
             listenbrainz: ListenBrainzConfig::default(),
             audio: AudioConfig::default(),
             local: LocalConfig::default(),
+            tidal: TidalConfig::default(),
         }
     }
 }
@@ -267,6 +357,22 @@ impl DaemonConfig {
                 message: "podverse.base_url must not be empty".to_string(),
             });
         }
+        let tidal_id = self
+            .tidal
+            .client_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        let tidal_secret = self
+            .tidal
+            .client_secret
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        if tidal_id != tidal_secret {
+            return Err(ConfigError::Invalid {
+                path: path.to_path_buf(),
+                message: "tidal.client_id and tidal.client_secret must both be set".to_string(),
+            });
+        }
         if self
             .local
             .music_dir
@@ -360,6 +466,42 @@ token = "secret"
 
         let config = DaemonConfig::load(&path).unwrap();
         assert!(config.podverse.sync);
+    }
+
+    #[test]
+    fn tidal_needs_both_credentials_and_redacts_them() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "[tidal]\nclient_id = \"id-value\"\nclient_secret = \"secret-value\"\n",
+        )
+        .unwrap();
+        let config = DaemonConfig::load(&path).unwrap();
+        assert!(config.tidal.is_configured());
+        assert_eq!(config.tidal.quality, TidalQuality::Lossless);
+        let debug = format!("{:?}", config.tidal);
+        assert!(!debug.contains("id-value"));
+        assert!(!debug.contains("secret-value"));
+
+        fs::write(&path, "[tidal]\nclient_id = \"id-value\"\n").unwrap();
+        let error = DaemonConfig::load(&path).unwrap_err();
+        assert!(error.to_string().contains("must both be set"), "{error}");
+
+        fs::write(
+            &path,
+            "[tidal]\nclient_id = \"id\"\nclient_secret = \"secret\"\nquality = \"HIGH\"\n",
+        )
+        .unwrap();
+        let config = DaemonConfig::load(&path).unwrap();
+        assert_eq!(config.tidal.quality, TidalQuality::High);
+        assert_eq!(
+            TidalQuality::parse("lossless"),
+            Some(TidalQuality::Lossless)
+        );
+        assert_eq!(TidalQuality::parse("HI_RES_LOSSLESS"), None);
+        assert_eq!(TidalQuality::Lossless.lower(), Some(TidalQuality::High));
+        assert_eq!(TidalQuality::Low.lower(), None);
     }
 
     #[test]

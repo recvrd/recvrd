@@ -64,7 +64,8 @@ root `headers.txt` is already gitignored.
 ### Fixtures and mocks
 
 Current offline coverage is in `crates/ytpapi2`, `crates/provider-youtube`,
-`crates/provider-rss`, `crates/provider-podverse`, `crates/recvrd-core`,
+`crates/provider-rss`, `crates/provider-podverse`, `crates/provider-tidal`,
+`crates/recvrd-core`,
 `crates/recvrd` and `crates/recvrd-web`:
 
 - `string_utils` tests cover cookie/header parsing helpers.
@@ -79,6 +80,10 @@ Current offline coverage is in `crates/ytpapi2`, `crates/provider-youtube`,
 - `provider-podverse` tests use JSON fixtures and a local HTTP server for
   search, channel items, item detail, cover art and downloads. They do not
   call a live instance.
+- `provider-tidal` tests use a local mock for device login, search,
+  playlists, favorites, likes, manifest parsing and quality fallback.
+  They do not call TIDAL. Live login and playback need a real account
+  and stay manual.
 - `recvrd-core` tests cover auth/config/paths, queue transitions,
   repeat/shuffle restoration, download-failure handling, playback position,
   streaming mode selection, stream-failure fallback, settings file loading,

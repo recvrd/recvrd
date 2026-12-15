@@ -37,12 +37,15 @@ use crate::{
     audio::RodioSink,
     cache::CacheService,
     downloads::{DownloadControl, DownloadService},
-    providers::{CompositeCoverFetcher, CompositeDownloader, ReloadableMusicApi},
+    providers::{
+        CompositeCoverFetcher, CompositeDownloader, CompositeSourceResolver, ReloadableMusicApi,
+    },
     streams::HttpStreamFactory,
 };
 use provider_local::LocalProvider;
 use provider_podverse::PodverseProvider;
 use provider_rss::RssProvider;
+use provider_tidal::TidalProvider;
 use provider_youtube::{YoutubeCoverFetcher, YoutubeDownloader};
 
 /// Old environment names and their new names.
@@ -380,6 +383,43 @@ fn run_serve(
     {
         config.local.music_dir = Some(PathBuf::from(value));
     }
+    if let Ok(value) = std::env::var("RECVRD_TIDAL_CLIENT_ID") {
+        config.tidal.client_id = Some(value);
+    }
+    if let Ok(value) = std::env::var("RECVRD_TIDAL_CLIENT_SECRET") {
+        config.tidal.client_secret = Some(value);
+    }
+    if let Ok(value) = std::env::var("RECVRD_TIDAL_QUALITY") {
+        match recvrd_core::TidalQuality::parse(&value) {
+            Some(quality) => config.tidal.quality = quality,
+            None => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("RECVRD_TIDAL_QUALITY must be LOW, HIGH or LOSSLESS, not {value:?}"),
+                ));
+            }
+        }
+    }
+    // One credential without the other is a config error. The
+    // daemon stops here, before any provider starts.
+    {
+        let has_id = config
+            .tidal
+            .client_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        let has_secret = config
+            .tidal
+            .client_secret
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        if has_id != has_secret {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "tidal.client_id and tidal.client_secret must both be set",
+            ));
+        }
+    }
 
     let bind = bind
         .or(config.bind)
@@ -488,6 +528,29 @@ fn run_serve(
             log::info!("local files provider ready for {}", dir.display());
             Arc::new(LocalProvider::new(dir))
         });
+        // The TIDAL provider starts only with user credentials.
+        // Construction reads the saved session and makes no
+        // network call.
+        let tidal = if config.tidal.is_configured() {
+            match TidalProvider::new(&config.tidal, paths.tidal_session_file()) {
+                Ok(provider) => {
+                    log::info!("TIDAL provider ready");
+                    Some(Arc::new(provider))
+                }
+                Err(error) => {
+                    log::error!("TIDAL provider disabled: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(tidal) = &tidal
+            && offline.load(Ordering::SeqCst)
+            && let Err(error) = tidal.set_offline(true).await
+        {
+            log::warn!("could not start TIDAL in offline mode: {error}");
+        }
         let mut providers = Vec::new();
         if local.is_some() {
             providers.push(ProviderId::Local);
@@ -497,6 +560,9 @@ fn run_serve(
             providers.push(ProviderId::Podverse);
         }
         providers.push(ProviderId::Youtube);
+        if tidal.is_some() {
+            providers.push(ProviderId::Tidal);
+        }
 
         let music = Arc::new(ReloadableMusicApi::new(
             auth,
@@ -504,6 +570,7 @@ fn run_serve(
             rss.clone(),
             podverse.clone(),
             local.clone(),
+            tidal.clone(),
             offline.clone(),
         ));
         if !offline.load(Ordering::SeqCst)
@@ -527,6 +594,7 @@ fn run_serve(
         )));
         {
             let mut service = playback.lock().await;
+            service.set_source_resolver(Arc::new(CompositeSourceResolver::new(tidal.clone())));
             if settings.offline()
                 && let Err(error) = service.set_offline(true).await
             {
@@ -601,6 +669,7 @@ fn run_serve(
                 Arc::new(downloader),
                 rss.clone(),
                 podverse.clone(),
+                tidal.clone(),
             )),
         );
         let cache = Arc::new(CacheService::new(
@@ -663,6 +732,7 @@ fn run_serve(
                 rss.clone(),
                 podverse,
                 local,
+                tidal.clone(),
             )),
             offline.clone(),
         ));
@@ -715,6 +785,7 @@ fn run_serve(
             commands,
             dbus,
             rss,
+            tidal,
             local_playlists,
             providers,
             settings,

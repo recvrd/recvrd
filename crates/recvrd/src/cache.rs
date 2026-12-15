@@ -154,6 +154,10 @@ impl CacheService {
     /// invalid key is never cached. A sidecar alone does not count:
     /// playback needs the audio file.
     pub fn is_cached(&self, key: &TrackKey) -> bool {
+        // TIDAL audio streams only. It never counts as cached.
+        if key.provider == ProviderId::Tidal {
+            return false;
+        }
         if !key.validate() {
             return false;
         }

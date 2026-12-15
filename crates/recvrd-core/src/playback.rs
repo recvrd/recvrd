@@ -76,6 +76,28 @@ pub trait StreamFactory: Send + Sync {
     async fn open(&self, source: &TrackSource) -> Result<StreamReader, String>;
 }
 
+/// Resolves a fresh stream source for a track at play time.
+/// Providers with expiring stream URLs implement this trait. The
+/// track itself carries no source, so queue state and local
+/// playlists never hold a signed URL.
+#[async_trait]
+#[allow(clippy::double_must_use)]
+pub trait SourceResolver: Send + Sync {
+    /// Return a fresh source for the track. `None` means the
+    /// resolver does not own the track. The stored source applies.
+    async fn resolve(&self, track: &Track) -> Result<Option<TrackSource>, String>;
+}
+
+/// A source resolver that owns no track.
+pub struct NoSourceResolver;
+
+#[async_trait]
+impl SourceResolver for NoSourceResolver {
+    async fn resolve(&self, _track: &Track) -> Result<Option<TrackSource>, String> {
+        Ok(None)
+    }
+}
+
 /// A stream factory for tests and clients without streaming support.
 pub struct NoStreamFactory;
 
@@ -228,6 +250,7 @@ pub struct PlaybackService<S: AudioSink> {
     offline: bool,
     settings: Arc<PlaybackSettingsStore>,
     streams: Arc<dyn StreamFactory>,
+    resolver: Arc<dyn SourceResolver>,
     source_kind: Option<PlaybackSourceKind>,
     restart_pending: Option<Duration>,
     /// Saved position to resume at on the first start after a
@@ -302,6 +325,7 @@ impl<S: AudioSink> PlaybackService<S> {
             offline: false,
             settings,
             streams,
+            resolver: Arc::new(NoSourceResolver),
             source_kind: None,
             restart_pending: None,
             resume_pending: None,
@@ -323,6 +347,12 @@ impl<S: AudioSink> PlaybackService<S> {
     /// The output sample rate and format, when the sink reports them.
     pub fn audio_output(&self) -> Option<AudioOutput> {
         self.audio
+    }
+
+    /// Attach the play-time source resolver. The daemon connects
+    /// providers with expiring stream URLs here.
+    pub fn set_source_resolver(&mut self, resolver: Arc<dyn SourceResolver>) {
+        self.resolver = resolver;
     }
 
     /// Attach a channel for position sync events. The daemon
@@ -551,6 +581,11 @@ impl<S: AudioSink> PlaybackService<S> {
     /// Check whether a track has a cached audio file. A track counts
     /// as cached only with a valid key and a non-empty audio file.
     fn is_cached(&self, track: &Track) -> bool {
+        // TIDAL audio streams only. It never counts as cached, so
+        // offline mode always skips it.
+        if track.provider == ProviderId::Tidal {
+            return false;
+        }
         if let Some(path) = Self::local_path(track) {
             return std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0);
         }
@@ -1442,23 +1477,44 @@ impl<S: AudioSink> PlaybackService<S> {
         if let Some(path) = Self::local_path(&track) {
             return self.start_file(track, path);
         }
-        if let Some(path) = track
-            .key()
-            .existing_audio_file(&self.cache_dir.join("downloads"))
+        // TIDAL audio streams only. A cache file never plays for
+        // it, even when a file exists on disk.
+        if track.provider != ProviderId::Tidal
+            && let Some(path) = track
+                .key()
+                .existing_audio_file(&self.cache_dir.join("downloads"))
         {
             return self.start_file(track, path);
         }
+        if self.offline && track.provider == ProviderId::Tidal {
+            return self.fail_start("TIDAL tracks do not play in offline mode".to_string());
+        }
 
         let mode = self.settings.mode(track.provider);
+        // Resolve a fresh source at play time. Providers with
+        // expiring URLs own this step. Other tracks keep the
+        // source they carry.
+        let resolved = if matches!(
+            mode,
+            PlaybackMode::Stream | PlaybackMode::StreamThenDownload
+        ) {
+            match self.resolver.resolve(&track).await {
+                Ok(source) => source,
+                Err(error) => return self.fail_start(error),
+            }
+        } else {
+            None
+        };
+        let source = resolved.as_ref().or(track.source.as_deref());
         // A stream with no remote source cannot play. Fail now
         // instead of waiting for a download that never starts.
-        if mode == PlaybackMode::Stream && track.source.is_none() {
+        if mode == PlaybackMode::Stream && source.is_none() {
             return self.fail_start("track has no stream source".to_string());
         }
         if matches!(
             mode,
             PlaybackMode::Stream | PlaybackMode::StreamThenDownload
-        ) && let Some(source) = &track.source
+        ) && let Some(source) = source
         {
             match self.streams.open(source).await {
                 Ok(reader) => return self.start_stream(track, reader),
@@ -3274,6 +3330,74 @@ mod tests {
             service.snapshot().source_kind,
             Some(PlaybackSourceKind::Stream)
         );
+    }
+
+    struct MockResolver;
+
+    #[async_trait]
+    impl SourceResolver for MockResolver {
+        async fn resolve(&self, track: &Track) -> Result<Option<TrackSource>, String> {
+            if track.provider != common_structs::ProviderId::Tidal {
+                return Ok(None);
+            }
+            Ok(Some(TrackSource {
+                url: "https://example.com/fresh.flac".to_string(),
+                mime: Some("audio/flac".to_string()),
+                length: None,
+                seekable: true,
+                kind: common_structs::MediaKind::Audio,
+            }))
+        }
+    }
+
+    fn tidal_track() -> Track {
+        Track {
+            provider: common_structs::ProviderId::Tidal,
+            track_id: "123".to_string(),
+            title: "Song".to_string(),
+            author: "Artist".to_string(),
+            album: "Album".to_string(),
+            duration: "3:00".to_string(),
+            source: None,
+            metadata: None,
+            liked: None,
+        }
+    }
+
+    fn tidal_service(dir: &Path) -> PlaybackService<MockSink> {
+        let settings = PlaybackSettingsStore::load(dir.join("settings.toml"));
+        let mut service = PlaybackService::with_streams(
+            MockSink::default(),
+            dir,
+            50,
+            Arc::new(settings),
+            Arc::new(MockStreams),
+        );
+        service.set_source_resolver(Arc::new(MockResolver));
+        service
+    }
+
+    #[tokio::test]
+    async fn a_tidal_track_resolves_its_source_at_play_time() {
+        let dir = tempfile::tempdir().unwrap();
+        // A cache file never plays for TIDAL.
+        std::fs::create_dir_all(dir.path().join("downloads/tidal")).unwrap();
+        std::fs::write(dir.path().join("downloads/tidal/123.flac"), b"audio").unwrap();
+        let mut service = tidal_service(dir.path());
+        service.play_playlist(vec![tidal_track()]).await.unwrap();
+        assert_eq!(service.sink.sources, vec![PlaybackSourceKind::Stream]);
+        // The queue track keeps no source.
+        assert!(service.queue_snapshot().items[0].track.source.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_tidal_track_does_not_play_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = tidal_service(dir.path());
+        service.set_offline(true).await.unwrap();
+        let result = service.play_playlist(vec![tidal_track()]).await;
+        assert!(result.is_err() || service.sink.plays.is_empty());
+        assert!(service.sink.plays.is_empty());
     }
 
     #[tokio::test]

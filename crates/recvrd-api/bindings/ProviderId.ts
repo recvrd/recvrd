@@ -2,6 +2,6 @@
 
 /**
  * A music provider. Local files are the default when configured.
- * RSS is next. YouTube Music is the last provider.
+ * RSS is next. TIDAL is the last provider.
  */
-export type ProviderId = "youtube" | "rss" | "podverse" | "local";
+export type ProviderId = "youtube" | "rss" | "podverse" | "local" | "tidal";
