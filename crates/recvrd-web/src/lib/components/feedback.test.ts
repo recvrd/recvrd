@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import AuthBanner from './AuthBanner.svelte';
 import ConnectionBanner from './ConnectionBanner.svelte';
 import HelpOverlay from './HelpOverlay.svelte';
+import TidalLoginBanner from './TidalLoginBanner.svelte';
 
 describe('AuthBanner', () => {
   it('gives remediation without secrets', () => {
@@ -83,5 +84,49 @@ describe('HelpOverlay', () => {
     expect(screen.getByText('Half page down')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Close help' }));
     expect(onclose).toHaveBeenCalledOnce();
+  });
+});
+
+
+describe('TidalLoginBanner', () => {
+  it('shows the link and code while a login is pending', () => {
+    render(TidalLoginBanner, {
+      props: {
+        login: {
+          state: 'pending',
+          verification_url: 'https://link.tidal.com/ABCD',
+          user_code: 'ABCD',
+          expires_in_secs: 240,
+        },
+        onlogin: () => {},
+        onlogout: () => {},
+      },
+    });
+    expect(screen.getByText('ABCD')).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: 'https://link.tidal.com/ABCD' }),
+    ).toBeInTheDocument();
+  });
+
+  it('offers login when logged out and logout when logged in', async () => {
+    const onlogin = vi.fn();
+    const onlogout = vi.fn();
+    const { rerender } = render(TidalLoginBanner, {
+      props: {
+        login: { state: 'logged_out', message: 'TIDAL login is required.' },
+        onlogin,
+        onlogout,
+      },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Log in to TIDAL' }));
+    expect(onlogin).toHaveBeenCalledOnce();
+
+    await rerender({
+      login: { state: 'logged_in' },
+      onlogin,
+      onlogout,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out of TIDAL' }));
+    expect(onlogout).toHaveBeenCalledOnce();
   });
 });

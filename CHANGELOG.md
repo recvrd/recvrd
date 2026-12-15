@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Add a TIDAL provider. Set `tidal.client_id` and `tidal.client_secret`
+  with your own credentials, then log in from the web UI with a device
+  code. Search returns tracks, albums and playlists. The library lists
+  favorite tracks and user playlists. Playlists are read-only. Likes use
+  favorite tracks. Quality defaults to `LOSSLESS`. TIDAL audio streams
+  only. It never enters the download cache, and it does not play in
+  offline mode. The provider uses the unofficial TIDAL v1 API.
+
 ## 0.8.2 — 2026-12-12
 
 ### Added

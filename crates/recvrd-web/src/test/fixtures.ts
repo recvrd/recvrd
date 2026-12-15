@@ -246,6 +246,14 @@ export function makeApi(
       makeTrackStats(makeTrack(trackId, { provider })),
     ),
     setTrackLike: vi.fn(async () => ({ ok: true })),
+    tidalLoginStatus: vi.fn(async () => ({ state: 'logged_out' as const })),
+    startTidalLogin: vi.fn(async () => ({
+      state: 'pending' as const,
+      verification_url: 'https://link.tidal.com/ABCD',
+      user_code: 'ABCD',
+      expires_in_secs: 300,
+    })),
+    tidalLogout: vi.fn(async () => ({ state: 'logged_out' as const })),
     createPlaylist: vi.fn(async (request) => {
       const playlist = makePlaylist(`p${playlists.length + 1}`, {
         name: request.title,

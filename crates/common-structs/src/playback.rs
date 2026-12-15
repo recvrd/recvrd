@@ -27,6 +27,7 @@ impl PlaybackMode {
             ProviderId::Rss => Self::Download,
             ProviderId::Podverse => Self::StreamThenDownload,
             ProviderId::Local => Self::Download,
+            ProviderId::Tidal => Self::Stream,
         }
     }
 
@@ -37,6 +38,8 @@ impl PlaybackMode {
             ProviderId::Rss | ProviderId::Podverse => {
                 &[Self::Download, Self::Stream, Self::StreamThenDownload]
             }
+            // TIDAL audio streams only. It never enters the cache.
+            ProviderId::Tidal => &[Self::Stream],
         }
     }
 

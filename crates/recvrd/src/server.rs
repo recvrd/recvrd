@@ -20,8 +20,8 @@ use recvrd_api::{
     QueueItem as ApiQueueItem, QueuePosition, QueueRequest, RemoveLocalPlaylistTrackRequest,
     RemovePlaylistTracksRequest, RemoveQueueRequest, ReorderLocalPlaylistTrackRequest,
     ReorderQueueRequest, RepeatMode as ApiRepeatMode, RepeatRequest, RetryDownloadRequest, RssFeed,
-    SearchResults, SeekRequest, SetTrackLikeRequest, ShuffleRequest, Status, Track,
-    TrackAudioStats, TrackDetail, TrackFileStats, TrackHistoryStats, TrackPlaybackStats,
+    SearchResults, SeekRequest, SetTrackLikeRequest, ShuffleRequest, Status, TidalLoginStatus,
+    Track, TrackAudioStats, TrackDetail, TrackFileStats, TrackHistoryStats, TrackPlaybackStats,
     TrackStats, UpdatePlaylistRequest, VisualizerFrame, VolumeRequest,
 };
 use recvrd_core::{
@@ -52,6 +52,7 @@ use crate::{
     downloads::DownloadControl,
 };
 use provider_rss::RssProvider;
+use provider_tidal::TidalProvider;
 use provider_youtube::AUTH_EXPIRED_MESSAGE;
 
 /// Longest wait for open connections after a shutdown signal.
@@ -67,6 +68,7 @@ pub struct AppState<S: AudioSink + Send + 'static> {
     artwork: Arc<ArtworkCache>,
     cache: Arc<CacheService>,
     rss: Arc<RssProvider>,
+    tidal: Option<Arc<TidalProvider>>,
     local_playlists: Arc<LocalPlaylistStore>,
     providers: Vec<ProviderId>,
     settings: Arc<PlaybackSettingsStore>,
@@ -88,6 +90,7 @@ impl<S: AudioSink + Send + 'static> Clone for AppState<S> {
             artwork: self.artwork.clone(),
             cache: self.cache.clone(),
             rss: self.rss.clone(),
+            tidal: self.tidal.clone(),
             local_playlists: self.local_playlists.clone(),
             providers: self.providers.clone(),
             settings: self.settings.clone(),
@@ -108,6 +111,7 @@ impl<S: AudioSink + Send + 'static> AppState<S> {
         artwork: Arc<ArtworkCache>,
         cache: Arc<CacheService>,
         rss: Arc<RssProvider>,
+        tidal: Option<Arc<TidalProvider>>,
         local_playlists: Arc<LocalPlaylistStore>,
         providers: Vec<ProviderId>,
         settings: Arc<PlaybackSettingsStore>,
@@ -124,6 +128,7 @@ impl<S: AudioSink + Send + 'static> AppState<S> {
             artwork,
             cache,
             rss,
+            tidal,
             local_playlists,
             providers,
             settings,
@@ -235,6 +240,12 @@ pub fn router<S: AudioSink + Send + 'static>(state: AppState<S>) -> Router {
         .route("/api/providers", get(providers))
         .route("/api/offline", get(offline_status).put(set_offline))
         .route("/api/providers/{provider}/playback", put(set_playback_mode))
+        .route(
+            "/api/providers/tidal/login",
+            get(tidal_login_status)
+                .post(start_tidal_login)
+                .delete(tidal_logout),
+        )
         .route("/api/playlists", get(playlists).post(create_playlist))
         .route(
             "/api/playlists/{id}",
@@ -542,7 +553,10 @@ fn provider_failure<S: AudioSink + Send + 'static>(
     // transport failure is a 502 even when the stored session is
     // expired, so the daemon never misreports a connectivity problem
     // as an auth problem.
-    let expired = auth.state == AuthState::Expired && error.contains(AUTH_EXPIRED_MESSAGE);
+    let expired = auth.state == AuthState::Expired
+        && (error.contains(AUTH_EXPIRED_MESSAGE)
+            || (provider == ProviderId::Tidal
+                && (error.contains("session expired") || error.contains("login is required"))));
     if expired {
         ApiFailure::auth_expired(
             auth.message
@@ -579,7 +593,52 @@ fn provider_auth<S: AudioSink + Send + 'static>(
             source: None,
             message: None,
         },
+        // TIDAL never defaults to Ok. No live state means the
+        // user must log in.
+        ProviderId::Tidal => state.music.auth_status(provider).unwrap_or(ApiAuthStatus {
+            state: AuthState::Missing,
+            source: None,
+            message: Some("TIDAL login is required. Log in from the web UI.".to_string()),
+        }),
     }
+}
+
+/// Return the configured TIDAL provider, or a 404 failure. The
+/// provider is hidden until the user sets both credentials.
+fn tidal_provider<S: AudioSink + Send + 'static>(
+    state: &AppState<S>,
+) -> Result<Arc<TidalProvider>, ApiFailure> {
+    state
+        .tidal
+        .clone()
+        .ok_or_else(|| ApiFailure::not_found("provider tidal is not configured"))
+}
+
+/// Report the TIDAL login state.
+async fn tidal_login_status<S: AudioSink + Send + 'static>(
+    State(state): State<AppState<S>>,
+) -> Result<Json<TidalLoginStatus>, ApiFailure> {
+    Ok(Json(tidal_provider(&state)?.login_status()))
+}
+
+/// Start a TIDAL device login. The response carries the
+/// verification link and the user code.
+async fn start_tidal_login<S: AudioSink + Send + 'static>(
+    State(state): State<AppState<S>>,
+) -> Result<Json<TidalLoginStatus>, ApiFailure> {
+    ensure_online(&state)?;
+    tidal_provider(&state)?
+        .start_login()
+        .await
+        .map(Json)
+        .map_err(ApiFailure::upstream)
+}
+
+/// Log out of TIDAL. The daemon deletes the saved session.
+async fn tidal_logout<S: AudioSink + Send + 'static>(
+    State(state): State<AppState<S>>,
+) -> Result<Json<TidalLoginStatus>, ApiFailure> {
+    Ok(Json(tidal_provider(&state)?.logout()))
 }
 
 /// Describe every provider the daemon knows, with its capabilities
@@ -1159,8 +1218,16 @@ fn validate_indices(indices: &[usize]) -> Result<(), ApiFailure> {
     Ok(())
 }
 
-/// Convert an API track to a core track. The fields match one to one.
+/// Convert an API track to a core track. The fields match one to
+/// one. A TIDAL track keeps no source. Stream URLs expire, and
+/// queue state and local playlists must never hold one. The
+/// provider resolves a fresh URL at play time.
 fn core_track(track: Track) -> recvrd_core::Track {
+    let source = if track.provider == ProviderId::Tidal {
+        None
+    } else {
+        track.source
+    };
     recvrd_core::Track {
         provider: track.provider,
         track_id: track.track_id,
@@ -1168,7 +1235,7 @@ fn core_track(track: Track) -> recvrd_core::Track {
         author: track.artist,
         album: track.album,
         duration: track.duration,
-        source: track.source,
+        source,
         metadata: track.metadata,
         liked: track.liked,
     }
@@ -2222,6 +2289,7 @@ pub async fn serve<S: AudioSink + Send + 'static>(
     commands: UnboundedSender<PlaybackCommand>,
     dbus: bool,
     rss: Arc<RssProvider>,
+    tidal: Option<Arc<TidalProvider>>,
     local_playlists: Arc<LocalPlaylistStore>,
     providers: Vec<ProviderId>,
     settings: Arc<PlaybackSettingsStore>,
@@ -2260,6 +2328,7 @@ pub async fn serve<S: AudioSink + Send + 'static>(
         artwork,
         cache,
         rss,
+        tidal,
         local_playlists,
         providers,
         settings,
@@ -2973,6 +3042,7 @@ mod tests {
             artwork,
             cache,
             rss,
+            None,
             fresh_local_playlists(),
             vec![ProviderId::Rss, ProviderId::Youtube],
             settings,
@@ -3098,6 +3168,7 @@ mod tests {
             artwork,
             cache,
             rss,
+            None,
             fresh_local_playlists(),
             providers,
             settings,
@@ -3449,13 +3520,13 @@ mod tests {
         }
 
         let unknown = client
-            .get(format!("{base}/api/tracks/tidal/YvIRJrjZVe/stats"))
+            .get(format!("{base}/api/tracks/spotify/YvIRJrjZVe/stats"))
             .send()
             .await
             .unwrap();
         assert_eq!(unknown.status(), reqwest::StatusCode::NOT_FOUND);
         let body: serde_json::Value = unknown.json().await.unwrap();
-        assert_eq!(body["error"]["message"], "unknown provider tidal");
+        assert_eq!(body["error"]["message"], "unknown provider spotify");
 
         let like = client
             .put(format!("{base}/api/tracks/podverse/YvIRJrjZVe/like"))
@@ -3466,14 +3537,14 @@ mod tests {
         assert_eq!(like.status(), reqwest::StatusCode::NOT_FOUND);
 
         let unknown_mode = client
-            .put(format!("{base}/api/providers/tidal/playback"))
+            .put(format!("{base}/api/providers/spotify/playback"))
             .json(&serde_json::json!({"mode": "stream"}))
             .send()
             .await
             .unwrap();
         assert_eq!(unknown_mode.status(), reqwest::StatusCode::NOT_FOUND);
         let body: serde_json::Value = unknown_mode.json().await.unwrap();
-        assert_eq!(body["error"]["message"], "unknown provider tidal");
+        assert_eq!(body["error"]["message"], "unknown provider spotify");
 
         let mode = client
             .put(format!("{base}/api/providers/podverse/playback"))
@@ -3590,6 +3661,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tidal_is_hidden_without_credentials_and_streams_only() {
+        // No TIDAL provider in state: login routes 404.
+        let (base, server) = start_server(test_state()).await;
+        let client = reqwest::Client::new();
+        let login = client
+            .get(format!("{base}/api/providers/tidal/login"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), reqwest::StatusCode::NOT_FOUND);
+        let providers: serde_json::Value = client
+            .get(format!("{base}/api/providers"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            providers
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|provider| provider["id"] != "tidal")
+        );
+        server.abort();
+
+        // With TIDAL in the provider list, download modes reject.
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state_in_with_providers(
+            dir.path(),
+            Arc::new(MockMusicApi::default()),
+            Arc::new(MockDownloads::default()),
+            vec![ProviderId::Rss, ProviderId::Youtube, ProviderId::Tidal],
+        );
+        let (base, server) = start_server(state).await;
+        for mode in ["download", "stream_then_download"] {
+            let response = client
+                .put(format!("{base}/api/providers/tidal/playback"))
+                .json(&serde_json::json!({ "mode": mode }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+        }
+        let response = client
+            .put(format!("{base}/api/providers/tidal/playback"))
+            .json(&serde_json::json!({ "mode": "stream" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        server.abort();
+    }
+
+    #[test]
+    fn core_track_drops_a_tidal_source() {
+        let mut tidal = track("123");
+        tidal.provider = ProviderId::Tidal;
+        tidal.source = Some(Box::new(recvrd_api::TrackSource {
+            url: "https://example.com/signed".to_string(),
+            mime: Some("audio/flac".to_string()),
+            length: None,
+            seekable: true,
+            kind: recvrd_api::MediaKind::Audio,
+        }));
+        assert!(core_track(tidal).source.is_none());
+    }
+
+    #[tokio::test]
     async fn provider_query_param_scopes_library_and_search() {
         let (base, server) = start_server(test_state()).await;
         let client = reqwest::Client::new();
@@ -3615,7 +3756,7 @@ mod tests {
         assert_eq!(search["tracks"][0]["track_id"], "v3");
 
         let unknown = client
-            .get(format!("{base}/api/playlists?provider=tidal"))
+            .get(format!("{base}/api/playlists?provider=spotify"))
             .send()
             .await
             .unwrap();
@@ -3626,13 +3767,13 @@ mod tests {
             body["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("unknown provider tidal"),
+                .contains("unknown provider spotify"),
             "{}",
             body["error"]["message"]
         );
 
         let unknown_search = client
-            .get(format!("{base}/api/search?provider=tidal&q=test"))
+            .get(format!("{base}/api/search?provider=spotify&q=test"))
             .send()
             .await
             .unwrap();

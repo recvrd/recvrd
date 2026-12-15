@@ -16,7 +16,7 @@ pub mod state;
 pub use auth::{Auth, AuthError, AuthState, AuthStatus, LoadedAuth, resolve_auth};
 pub use config::{
     AudioConfig, ConfigError, DaemonConfig, Downloader, LastfmConfig, ListenBrainzConfig,
-    LocalConfig, PodverseConfig, is_loopback_bind,
+    LocalConfig, PodverseConfig, TidalConfig, TidalQuality, is_loopback_bind,
 };
 pub use cover::CoverFetcher;
 pub use events::{CoreEvent, EventBus, EventEnvelope, Snapshot};
@@ -33,8 +33,8 @@ pub use model::{
 };
 pub use paths::{Paths, PathsError};
 pub use playback::{
-    AudioSink, NoStreamFactory, PlaybackCommand, PlaybackError, PlaybackService, PlaybackSource,
-    PositionSyncEvent, ScrobbleEvent, StreamFactory, StreamReader,
+    AudioSink, NoSourceResolver, NoStreamFactory, PlaybackCommand, PlaybackError, PlaybackService,
+    PlaybackSource, PositionSyncEvent, ScrobbleEvent, SourceResolver, StreamFactory, StreamReader,
 };
 pub use settings::{PlaybackSettings, PlaybackSettingsStore, SETTINGS_VERSION};
 pub use state::{PersistedState, STATE_VERSION, StateError};

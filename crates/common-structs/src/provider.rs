@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// A music provider. Local files are the default when configured.
-/// RSS is next. YouTube Music is the last provider.
+/// RSS is next. TIDAL is the last provider.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS,
@@ -27,13 +27,20 @@ pub enum ProviderId {
     Rss,
     Podverse,
     Local,
+    Tidal,
 }
 
 impl ProviderId {
     /// All providers the daemon knows, in display order. Local files
-    /// come first, YouTube Music comes last.
+    /// come first, TIDAL comes last.
     pub const fn all() -> &'static [Self] {
-        &[Self::Local, Self::Rss, Self::Podverse, Self::Youtube]
+        &[
+            Self::Local,
+            Self::Rss,
+            Self::Podverse,
+            Self::Youtube,
+            Self::Tidal,
+        ]
     }
 
     /// The default provider for a fresh install. Local files need a
@@ -59,6 +66,7 @@ impl ProviderId {
             Self::Rss => "RSS",
             Self::Podverse => "Podverse",
             Self::Local => "Local files",
+            Self::Tidal => "TIDAL",
         }
     }
 
@@ -69,6 +77,7 @@ impl ProviderId {
             Self::Rss => "rss",
             Self::Podverse => "podverse",
             Self::Local => "local",
+            Self::Tidal => "tidal",
         }
     }
 
@@ -77,6 +86,7 @@ impl ProviderId {
     /// An RSS track ID has 32 lowercase hexadecimal characters: the
     /// first 32 characters of the SHA-256 hash of the episode identity.
     /// A local track ID is the same hash of the relative file path.
+    /// A TIDAL track ID is numeric, with at most 20 digits.
     /// Any other value can escape the cache directory when it is
     /// joined into a path, so callers must reject it.
     pub fn validate_id(&self, id: &str) -> bool {
@@ -95,6 +105,9 @@ impl ProviderId {
                     && id
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            }
+            Self::Tidal => {
+                (1..=20).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit())
             }
         }
     }
@@ -115,6 +128,7 @@ impl FromStr for ProviderId {
             "rss" => Ok(Self::Rss),
             "podverse" => Ok(Self::Podverse),
             "local" => Ok(Self::Local),
+            "tidal" => Ok(Self::Tidal),
             _ => Err(UnknownProvider),
         }
     }
@@ -169,6 +183,14 @@ impl TrackKey {
     pub fn podverse(id: impl Into<String>) -> Self {
         Self {
             provider: ProviderId::Podverse,
+            id: id.into(),
+        }
+    }
+
+    /// Build a key for the TIDAL provider.
+    pub fn tidal(id: impl Into<String>) -> Self {
+        Self {
+            provider: ProviderId::Tidal,
             id: id.into(),
         }
     }
@@ -233,7 +255,8 @@ mod tests {
                 ProviderId::Local,
                 ProviderId::Rss,
                 ProviderId::Podverse,
-                ProviderId::Youtube
+                ProviderId::Youtube,
+                ProviderId::Tidal
             ]
         );
         assert_eq!(ProviderId::default_provider(), ProviderId::Local);
@@ -253,6 +276,7 @@ mod tests {
         assert_eq!(ProviderId::Rss.display_name(), "RSS");
         assert_eq!(ProviderId::Podverse.display_name(), "Podverse");
         assert_eq!(ProviderId::Local.display_name(), "Local files");
+        assert_eq!(ProviderId::Tidal.display_name(), "TIDAL");
     }
 
     #[test]
@@ -284,6 +308,16 @@ mod tests {
     }
 
     #[test]
+    fn tidal_accepts_numeric_ids() {
+        assert!(ProviderId::Tidal.validate_id("123456789"));
+        assert!(ProviderId::Tidal.validate_id("1"));
+        assert!(!ProviderId::Tidal.validate_id(""));
+        assert!(!ProviderId::Tidal.validate_id("12a34"));
+        assert!(!ProviderId::Tidal.validate_id("../123"));
+        assert!(!ProviderId::Tidal.validate_id("123456789012345678901"));
+    }
+
+    #[test]
     fn provider_parses_from_its_name() {
         assert_eq!(
             "youtube".parse::<ProviderId>().unwrap(),
@@ -294,7 +328,8 @@ mod tests {
             "podverse".parse::<ProviderId>().unwrap(),
             ProviderId::Podverse
         );
-        assert!("tidal".parse::<ProviderId>().is_err());
+        assert_eq!("tidal".parse::<ProviderId>().unwrap(), ProviderId::Tidal);
+        assert!("spotify".parse::<ProviderId>().is_err());
     }
 
     #[test]
@@ -303,6 +338,7 @@ mod tests {
         assert_eq!(key, TrackKey::new(ProviderId::Youtube, "dQw4w9WgXcQ"));
         assert_ne!(key, TrackKey::rss("dQw4w9WgXcQ"));
         assert_ne!(key, TrackKey::podverse("dQw4w9WgXcQ"));
+        assert_ne!(TrackKey::tidal("123"), TrackKey::podverse("123"));
     }
 
     #[test]
@@ -337,6 +373,14 @@ mod tests {
             serde_json::from_str::<ProviderId>("\"rss\"").unwrap(),
             ProviderId::Rss
         );
-        assert!(serde_json::from_str::<ProviderId>("\"tidal\"").is_err());
+        assert_eq!(
+            serde_json::to_string(&ProviderId::Tidal).unwrap(),
+            "\"tidal\""
+        );
+        assert_eq!(
+            serde_json::from_str::<ProviderId>("\"tidal\"").unwrap(),
+            ProviderId::Tidal
+        );
+        assert!(serde_json::from_str::<ProviderId>("\"spotify\"").is_err());
     }
 }
