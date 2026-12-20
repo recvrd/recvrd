@@ -88,15 +88,15 @@
           };
         };
 
-      recvcFor =
+      recvrcFor =
         system:
         let
           pkgs = import nixpkgs { inherit system; };
           inherit (pkgs) lib;
         in
         pkgs.rustPlatform.buildRustPackage {
-          pname = "recvc";
-          version = (builtins.fromTOML (builtins.readFile ./crates/recvc/Cargo.toml)).package.version;
+          pname = "recvrc";
+          version = (builtins.fromTOML (builtins.readFile ./crates/recvrc/Cargo.toml)).package.version;
           src = self;
 
           cargoLock = {
@@ -106,13 +106,13 @@
             };
           };
 
-          cargoBuildFlags = [ "--package" "recvc" ];
+          cargoBuildFlags = [ "--package" "recvrc" ];
           doCheck = false;
 
           meta = {
             description = "Terminal client for the recvrd daemon";
             license = lib.licenses.asl20;
-            mainProgram = "recvc";
+            mainProgram = "recvrc";
           };
         };
 
@@ -255,7 +255,7 @@
           config = lib.mkIf cfg.enable {
             home.packages = [
               cfg.package
-              self.packages.${pkgs.stdenv.hostPlatform.system}.recvc
+              self.packages.${pkgs.stdenv.hostPlatform.system}.recvrc
             ];
             home.sessionVariables.RECVRD_URL =
               "http://${if cfg.bind == "0.0.0.0" then "127.0.0.1" else cfg.bind}:${toString cfg.port}";
@@ -286,9 +286,10 @@
       packages = forAllSystems (system: {
         default = recvrdFor system;
         recvrd = recvrdFor system;
-        recvc = recvcFor system;
+        recvrc = recvrcFor system;
+        recvc = recvrcFor system;
         ytermusicd = recvrdFor system;
-        ytmc = recvcFor system;
+        ytmc = recvrcFor system;
       });
 
       apps = forAllSystems (system: {
@@ -300,9 +301,13 @@
           type = "app";
           program = "${self.packages.${system}.recvrd}/bin/recvrd";
         };
+        recvrc = {
+          type = "app";
+          program = "${self.packages.${system}.recvrc}/bin/recvrc";
+        };
         recvc = {
           type = "app";
-          program = "${self.packages.${system}.recvc}/bin/recvc";
+          program = "${self.packages.${system}.recvrc}/bin/recvc";
         };
         ytermusicd = {
           type = "app";
@@ -310,7 +315,7 @@
         };
         ytmc = {
           type = "app";
-          program = "${self.packages.${system}.recvc}/bin/ytmc";
+          program = "${self.packages.${system}.recvrc}/bin/ytmc";
         };
       });
 

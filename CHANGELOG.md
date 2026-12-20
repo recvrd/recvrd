@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Rename the terminal client from `recvc` to `recvrc`. The `recvc` and `ytmc`
+  binaries and the `RECVC_*` and `YTMC_*` variables remain aliases for one
+  release.
+
 ## 0.8.2 — 2026-12-12
 
 ### Added

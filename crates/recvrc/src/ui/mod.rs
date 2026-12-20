@@ -207,7 +207,7 @@ fn header_spans(app: &App) -> Vec<Span<'static>> {
     };
     let mut spans = vec![
         Span::styled(
-            " recvc ",
+            " recvrc ",
             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
         ),
         Span::styled("· ", Style::default().fg(FG_MUTED)),
@@ -468,7 +468,7 @@ mod tests {
     fn renders_the_library_at_80_by_24() {
         let mut app = app();
         let text = render_to_text(&mut app, 80, 24);
-        assert!(text.contains("recvc"));
+        assert!(text.contains("recvrc"));
         assert!(text.contains("Library"));
         assert!(text.contains("Playlist"));
         assert!(text.contains("Song"));

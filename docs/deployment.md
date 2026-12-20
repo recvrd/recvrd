@@ -93,8 +93,8 @@ user session.
 }
 ```
 
-The module installs `recvrd` and `recvc` on `PATH`. It sets
-`RECVRD_URL` to the configured bind address and port, so `recvc` connects
+The module installs `recvrd` and `recvrc` on `PATH`. It sets
+`RECVRD_URL` to the configured bind address and port, so `recvrc` connects
 without extra flags.
 
 ## systemd user service
