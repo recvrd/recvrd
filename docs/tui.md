@@ -1,8 +1,9 @@
-# Terminal client (`recvc`)
+# Terminal client (`recvrc`)
 
-`recvc` is a terminal client for the daemon. It is a thin client: the
+`recvrc` is a terminal client for the daemon. It is a thin client: the
 daemon owns playback, queue, downloads and auth. The client uses the REST and
 SSE API, so it shows the same state as the web UI, MPRIS and the MCP proxy.
+The `recvc` and `ytmc` binaries are deprecated aliases for one release.
 
 ## Requirements
 
@@ -15,14 +16,14 @@ SSE API, so it shows the same state as the web UI, MPRIS and the MCP proxy.
 ## Run the client
 
 ```sh
-nix run .#recvc
+nix run .#recvrc
 ```
 
 From the repository:
 
 ```sh
 nix develop
-cargo run -p recvc
+cargo run -p recvrc
 # or
 just tui
 ```
@@ -31,8 +32,8 @@ The default URL is `http://127.0.0.1:8080`. Use `--url` or
 `RECVRD_URL` for another daemon:
 
 ```sh
-recvc --url http://127.0.0.1:9000
-RECVRD_URL=http://127.0.0.1:9000 recvc
+recvrc --url http://127.0.0.1:9000
+RECVRD_URL=http://127.0.0.1:9000 recvrc
 ```
 
 The client does not read `headers.txt`. It shows an auth banner when the daemon
@@ -115,8 +116,9 @@ a truecolor terminal for correct colors.
 The detection query can add a short delay at startup on a terminal that does
 not answer it.
 
-Use `--cover-mode halfblocks` or `RECVC_COVER_MODE=halfblocks` to force the
-half-block renderer.
+Use `--cover-mode halfblocks` or `RECVRC_COVER_MODE=halfblocks` to force the
+half-block renderer. The client reads `RECVC_COVER_MODE` and `YTMC_COVER_MODE`
+when the new name is absent.
 
 ## Limits
 

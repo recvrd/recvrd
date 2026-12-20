@@ -28,7 +28,7 @@ ci:
     @test -d crates/recvrd-web/node_modules || { echo "web dependencies are missing; run 'just web-install'"; exit 1; }
     cd crates/recvrd-web && npm run check && npm test && npm run build
     nix flake check --no-build
-    nix build .#recvrd .#recvc
+    nix build .#recvrd .#recvrc
     git diff --exit-code -- crates/recvrd-api/bindings
 
 fmt:
@@ -43,7 +43,7 @@ dev:
 
 # Run the terminal client against the default daemon URL.
 tui:
-    cargo run -p recvc
+    cargo run -p recvrc
 
 # Install web UI dependencies.
 web-install:

@@ -68,9 +68,9 @@ jobs:
           npm ci
           npm run build
 
-      - name: Build recvrd and recvc
+      - name: Build recvrd and recvrc
         run: |
-          cargo build --release --locked --target ${{ matrix.target }} -p recvrd -p recvc
+          cargo build --release --locked --target ${{ matrix.target }} -p recvrd -p recvrc
 
       - name: Check the Linux audio backend
         if: runner.os == 'Linux'
@@ -84,6 +84,7 @@ jobs:
           name="recvrd-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/recvrd" dist/recvrd
+          cp "target/${{ matrix.target }}/release/recvrc" dist/recvrc
           cp "target/${{ matrix.target }}/release/recvc" dist/recvc
           cp "target/${{ matrix.target }}/release/ytermusicd" dist/ytermusicd
           cp "target/${{ matrix.target }}/release/ytmc" dist/ytmc
@@ -104,6 +105,7 @@ jobs:
           $name = "recvrd-$env:GITHUB_REF_NAME-${{ matrix.target }}"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/recvrd.exe" "dist/recvrd.exe"
+          Copy-Item "target/${{ matrix.target }}/release/recvrc.exe" "dist/recvrc.exe"
           Copy-Item "target/${{ matrix.target }}/release/recvc.exe" "dist/recvc.exe"
           Copy-Item "target/${{ matrix.target }}/release/ytermusicd.exe" "dist/ytermusicd.exe"
           Copy-Item "target/${{ matrix.target }}/release/ytmc.exe" "dist/ytmc.exe"
