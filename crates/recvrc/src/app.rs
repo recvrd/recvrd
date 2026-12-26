@@ -29,6 +29,8 @@ pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 pub enum Screen {
     /// The playlist library.
     Library,
+    /// The daemon-local playlist list.
+    LocalPlaylists,
     /// One playlist.
     Playlist,
     /// The playback queue.
@@ -115,6 +117,14 @@ pub enum ContextAction {
     RenamePlaylist(String),
     /// Delete a playlist.
     DeletePlaylist(String),
+    /// Open a local playlist.
+    OpenLocalPlaylist(String),
+    /// Play a local playlist.
+    PlayLocalPlaylist(String),
+    /// Rename a local playlist.
+    RenameLocalPlaylist(String),
+    /// Delete a local playlist.
+    DeleteLocalPlaylist(String),
     /// Play a queue index.
     PlayQueueIndex(usize),
     /// Remove a queue index.
@@ -138,6 +148,10 @@ pub enum InputAction {
     CreatePlaylist,
     /// Rename a playlist.
     RenamePlaylist(String),
+    /// Create a local playlist.
+    CreateLocalPlaylist,
+    /// Rename a local playlist.
+    RenameLocalPlaylist(String),
 }
 
 /// A text input dialog.
@@ -158,6 +172,10 @@ pub enum ConfirmAction {
     DeletePlaylist(String),
     /// Remove one playlist track.
     RemovePlaylistTrack { id: String, index: usize },
+    /// Delete a local playlist.
+    DeleteLocalPlaylist(String),
+    /// Remove one local playlist track.
+    RemoveLocalPlaylistTrack { id: String, index: usize },
     /// Remove one queue item.
     RemoveQueue(usize),
     /// Clear the queue.
@@ -287,16 +305,24 @@ pub struct App {
     pub queue: Queue,
     /// Library playlists.
     pub playlists: Vec<Playlist>,
+    /// Daemon-local playlist summaries.
+    pub local_playlists: Vec<Playlist>,
     /// Open playlist.
     pub playlist: Option<PlaylistDetail>,
+    /// True when the open playlist is a daemon-local playlist.
+    pub playlist_local: bool,
     /// Playlist id that is loading.
     pub playlist_request: Option<String>,
+    /// Local playlist id that is loading.
+    pub local_playlist_request: Option<String>,
     /// Current screen.
     pub screen: Screen,
     /// Current focus.
     pub focus: Focus,
     /// Library selection.
     pub library_selection: usize,
+    /// Local playlist selection.
+    pub local_selection: usize,
     /// Playlist selection.
     pub playlist_selection: usize,
     /// Queue selection.
@@ -305,6 +331,8 @@ pub struct App {
     pub sidebar_selection: usize,
     /// Library table state.
     pub library_state: TableState,
+    /// Local playlist table state.
+    pub local_state: TableState,
     /// Playlist table state.
     pub playlist_state: TableState,
     /// Queue list state.
@@ -353,15 +381,20 @@ impl App {
             providers: Vec::new(),
             queue: Queue::default(),
             playlists: Vec::new(),
+            local_playlists: Vec::new(),
             playlist: None,
+            playlist_local: false,
             playlist_request: None,
+            local_playlist_request: None,
             screen: Screen::Library,
             focus: Focus::Main,
             library_selection: 0,
+            local_selection: 0,
             playlist_selection: 0,
             queue_selection: 0,
             sidebar_selection: 0,
             library_state: TableState::default(),
+            local_state: TableState::default(),
             playlist_state: TableState::default(),
             queue_state: ListState::default(),
             sidebar_state: ListState::default(),
@@ -390,7 +423,11 @@ impl App {
 
     /// Return the commands to run at startup.
     pub fn initial_commands(&self) -> Vec<Command> {
-        vec![Command::RefreshProviders, Command::RefreshPlaylists]
+        vec![
+            Command::RefreshProviders,
+            Command::RefreshPlaylists,
+            Command::RefreshLocalPlaylists,
+        ]
     }
 
     /// Return the display name of the active provider.
@@ -505,8 +542,20 @@ impl App {
             Focus::Main if self.screen == Screen::Library => {
                 self.playlists.get(self.library_selection)
             }
+            Focus::Main if self.screen == Screen::LocalPlaylists => {
+                self.local_playlists.get(self.local_selection)
+            }
             _ => None,
         }
+    }
+
+    /// The playlists available to the add-to-playlist picker.
+    pub fn picker_entries(&self) -> Vec<(bool, &Playlist)> {
+        self.playlists
+            .iter()
+            .map(|playlist| (false, playlist))
+            .chain(self.local_playlists.iter().map(|playlist| (true, playlist)))
+            .collect()
     }
 
     /// Return the selected track.
@@ -521,7 +570,7 @@ impl App {
                 .items
                 .get(self.queue_selection)
                 .map(|item| &item.track),
-            Screen::Library => None,
+            Screen::Library | Screen::LocalPlaylists => None,
         }
     }
 
@@ -531,7 +580,7 @@ impl App {
             DaemonEvent::Connected => {
                 self.connection = Connection::Online;
                 self.connection_message = None;
-                let mut commands = vec![Command::RefreshPlaylists];
+                let mut commands = vec![Command::RefreshPlaylists, Command::RefreshLocalPlaylists];
                 if self.cover.is_none() && self.cover_protocol.is_none() {
                     self.cover_for = None;
                     commands.extend(self.ensure_cover());
@@ -615,7 +664,46 @@ impl App {
                 self.apply_playlists(playlists);
                 Vec::new()
             }
+            DaemonEvent::LocalPlaylists(playlists) => {
+                self.local_playlists = playlists;
+                self.local_selection =
+                    clamp_index(self.local_selection, self.local_playlists.len());
+                self.sync_selection();
+                Vec::new()
+            }
+            DaemonEvent::LocalPlaylist(detail) => {
+                let fresh = self.local_playlist_request.is_some();
+                let requested = self.local_playlist_request.as_deref();
+                if requested == Some(detail.playlist.id.as_str())
+                    || (self.playlist_local
+                        && self.open_playlist_id().as_deref() == Some(detail.playlist.id.as_str()))
+                {
+                    self.local_playlist_request = None;
+                    let tracks = detail.tracks.len();
+                    self.playlist = Some(detail);
+                    self.playlist_local = true;
+                    if fresh {
+                        self.playlist_selection = 0;
+                    } else {
+                        self.playlist_selection = clamp_index(self.playlist_selection, tracks);
+                    }
+                    self.sync_selection();
+                }
+                Vec::new()
+            }
+            DaemonEvent::LocalPlaylistError { id, message } => {
+                if self.local_playlist_request.as_deref() == Some(id.as_str()) {
+                    self.local_playlist_request = None;
+                    self.playlist = None;
+                    self.go_local_playlists();
+                }
+                self.show_toast(ToastLevel::Error, message);
+                Vec::new()
+            }
             DaemonEvent::Playlist(detail) => {
+                if self.playlist_local {
+                    return Vec::new();
+                }
                 let fresh = self.playlist_request.is_some();
                 let requested = self.playlist_request.as_deref();
                 if requested == Some(detail.playlist.id.as_str())
@@ -643,10 +731,11 @@ impl App {
                 Vec::new()
             }
             DaemonEvent::PlaylistTracks { id, tracks } => {
-                let matches = self
-                    .playlist
-                    .as_ref()
-                    .is_some_and(|playlist| playlist.playlist.id == id);
+                let matches = !self.playlist_local
+                    && self
+                        .playlist
+                        .as_ref()
+                        .is_some_and(|playlist| playlist.playlist.id == id);
                 if matches {
                     if let Some(playlist) = &mut self.playlist {
                         playlist.tracks = tracks;
@@ -733,7 +822,11 @@ impl App {
         self.playlists = playlists;
         self.library_selection = clamp_index(self.library_selection, self.playlists.len());
         self.sidebar_selection = clamp_index(self.sidebar_selection, self.playlists.len());
-        let open_id = self.open_playlist_id();
+        let open_id = if self.playlist_local {
+            None
+        } else {
+            self.open_playlist_id()
+        };
         if let Some(id) = open_id {
             match self
                 .playlists
@@ -777,9 +870,13 @@ impl App {
     }
 
     fn refresh_library(&self) -> Vec<Command> {
-        let mut commands = vec![Command::RefreshPlaylists];
+        let mut commands = vec![Command::RefreshPlaylists, Command::RefreshLocalPlaylists];
         if let Some(id) = self.open_playlist_id() {
-            commands.push(Command::RefreshPlaylist(id));
+            if self.playlist_local {
+                commands.push(Command::RefreshLocalPlaylist(id));
+            } else {
+                commands.push(Command::RefreshPlaylist(id));
+            }
         }
         commands
     }
@@ -796,6 +893,11 @@ impl App {
             None
         } else {
             Some(self.library_selection)
+        });
+        self.local_state.select(if self.local_playlists.is_empty() {
+            None
+        } else {
+            Some(self.local_selection)
         });
         let tracks = self
             .playlist
@@ -935,9 +1037,12 @@ impl App {
             KeyCode::Right => return self.seek_relative(5.0),
             KeyCode::Char('1') => self.go_library(),
             KeyCode::Char('2') => self.go_queue(),
+            KeyCode::Char('3') => self.go_local_playlists(),
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Esc => {
-                if self.screen != Screen::Library {
+                if self.screen == Screen::Playlist && self.playlist_local {
+                    self.go_local_playlists();
+                } else if self.screen != Screen::Library {
                     self.go_library();
                 } else if self.focus == Focus::Sidebar {
                     self.focus = Focus::Main;
@@ -1072,6 +1177,12 @@ impl App {
                     InputAction::RenamePlaylist(id) => {
                         vec![Command::RenamePlaylist { id, title: value }]
                     }
+                    InputAction::CreateLocalPlaylist => {
+                        vec![Command::CreateLocalPlaylist { name: value }]
+                    }
+                    InputAction::RenameLocalPlaylist(id) => {
+                        vec![Command::RenameLocalPlaylist { id, name: value }]
+                    }
                 }
             }
             KeyCode::Backspace => {
@@ -1132,9 +1243,9 @@ impl App {
                 Vec::new()
             }
             KeyCode::Down => {
+                let count = self.picker_entries().len();
                 if let Some(Overlay::PickPlaylist(picker)) = &mut self.overlay {
-                    picker.selected =
-                        (picker.selected + 1).min(self.playlists.len().saturating_sub(1));
+                    picker.selected = (picker.selected + 1).min(count.saturating_sub(1));
                 }
                 Vec::new()
             }
@@ -1144,14 +1255,25 @@ impl App {
                     _ => return Vec::new(),
                 };
                 self.overlay = None;
-                match self.playlists.get(selected).cloned() {
-                    Some(playlist) => {
+                match self
+                    .picker_entries()
+                    .get(selected)
+                    .map(|(local, p)| (*local, (*p).clone()))
+                {
+                    Some((local, playlist)) => {
                         self.show_toast(ToastLevel::Info, format!("Added to {}.", playlist.name));
-                        vec![Command::AddPlaylistTracks {
-                            id: playlist.id,
-                            provider: track.provider,
-                            track_ids: vec![track.track_id],
-                        }]
+                        if local {
+                            vec![Command::AddLocalPlaylistTrack {
+                                id: playlist.id,
+                                track,
+                            }]
+                        } else {
+                            vec![Command::AddPlaylistTracks {
+                                id: playlist.id,
+                                provider: track.provider,
+                                track_ids: vec![track.track_id],
+                            }]
+                        }
                     }
                     None => Vec::new(),
                 }
@@ -1264,6 +1386,30 @@ impl App {
                 }));
                 Vec::new()
             }
+            ContextAction::OpenLocalPlaylist(id) => self.open_local_playlist(&id),
+            ContextAction::PlayLocalPlaylist(id) => vec![Command::PlayLocalPlaylist(id)],
+            ContextAction::RenameLocalPlaylist(id) => {
+                let value = self
+                    .local_playlists
+                    .iter()
+                    .find(|playlist| playlist.id == id)
+                    .map(|playlist| playlist.name.clone())
+                    .unwrap_or_default();
+                self.overlay = Some(Overlay::Input(InputModal {
+                    title: "Rename local playlist".to_string(),
+                    value,
+                    action: InputAction::RenameLocalPlaylist(id),
+                }));
+                Vec::new()
+            }
+            ContextAction::DeleteLocalPlaylist(id) => {
+                self.overlay = Some(Overlay::Confirm(ConfirmModal {
+                    title: "Delete local playlist".to_string(),
+                    message: "Delete this local playlist? This cannot be undone.".to_string(),
+                    action: ConfirmAction::DeleteLocalPlaylist(id),
+                }));
+                Vec::new()
+            }
             ContextAction::PlayQueueIndex(index) => self
                 .queue
                 .items
@@ -1294,6 +1440,18 @@ impl App {
             }
             ConfirmAction::RemovePlaylistTrack { id, index } => {
                 vec![Command::RemovePlaylistTrack { id, index }]
+            }
+            ConfirmAction::DeleteLocalPlaylist(id) => {
+                if self.screen == Screen::Playlist
+                    && self.playlist_local
+                    && self.open_playlist_id().as_deref() == Some(id.as_str())
+                {
+                    self.go_local_playlists();
+                }
+                vec![Command::DeleteLocalPlaylist(id)]
+            }
+            ConfirmAction::RemoveLocalPlaylistTrack { id, index } => {
+                vec![Command::RemoveLocalPlaylistTrack { id, index }]
             }
             ConfirmAction::RemoveQueue(index) => vec![Command::QueueRemove(index)],
             ConfirmAction::ClearQueue => vec![Command::QueueClear],
@@ -1337,6 +1495,7 @@ impl App {
                 match nav {
                     Nav::Library => self.go_library(),
                     Nav::Queue => self.go_queue(),
+                    Nav::LocalPlaylists => self.go_local_playlists(),
                 }
                 Vec::new()
             }
@@ -1353,6 +1512,16 @@ impl App {
             Hit::LibraryRow(index) => {
                 self.focus = Focus::Main;
                 self.library_selection = clamp_index(index, self.playlists.len());
+                self.sync_selection();
+                if self.is_double_click(column, row, hit) {
+                    self.activate()
+                } else {
+                    Vec::new()
+                }
+            }
+            Hit::LocalPlaylistRow(index) => {
+                self.focus = Focus::Main;
+                self.local_selection = clamp_index(index, self.local_playlists.len());
                 self.sync_selection();
                 if self.is_double_click(column, row, hit) {
                     self.activate()
@@ -1565,6 +1734,35 @@ impl App {
                     selected: 0,
                 }
             }
+            Hit::LocalPlaylistRow(index) => {
+                let Some(playlist) = self.local_playlists.get(index).cloned() else {
+                    return Vec::new();
+                };
+                ContextMenu {
+                    x: column,
+                    y: row,
+                    title: playlist.name.clone(),
+                    items: vec![
+                        ContextItem {
+                            label: "Open".to_string(),
+                            action: ContextAction::OpenLocalPlaylist(playlist.id.clone()),
+                        },
+                        ContextItem {
+                            label: "Play".to_string(),
+                            action: ContextAction::PlayLocalPlaylist(playlist.id.clone()),
+                        },
+                        ContextItem {
+                            label: "Rename".to_string(),
+                            action: ContextAction::RenameLocalPlaylist(playlist.id.clone()),
+                        },
+                        ContextItem {
+                            label: "Delete".to_string(),
+                            action: ContextAction::DeleteLocalPlaylist(playlist.id),
+                        },
+                    ],
+                    selected: 0,
+                }
+            }
             _ => return Vec::new(),
         };
         self.overlay = Some(Overlay::Context(menu));
@@ -1622,6 +1820,10 @@ impl App {
                     self.library_selection =
                         add_index(self.library_selection, delta, self.playlists.len());
                 }
+                Screen::LocalPlaylists => {
+                    self.local_selection =
+                        add_index(self.local_selection, delta, self.local_playlists.len());
+                }
                 Screen::Playlist => {
                     let len = self
                         .playlist
@@ -1643,6 +1845,7 @@ impl App {
         match (self.focus, self.screen) {
             (Focus::Sidebar, _) => self.sidebar_selection = 0,
             (Focus::Main, Screen::Library) => self.library_selection = 0,
+            (Focus::Main, Screen::LocalPlaylists) => self.local_selection = 0,
             (Focus::Main, Screen::Playlist) => self.playlist_selection = 0,
             (Focus::Main, Screen::Queue) => self.queue_selection = 0,
         }
@@ -1656,6 +1859,9 @@ impl App {
             }
             (Focus::Main, Screen::Library) => {
                 self.library_selection = self.playlists.len().saturating_sub(1);
+            }
+            (Focus::Main, Screen::LocalPlaylists) => {
+                self.local_selection = self.local_playlists.len().saturating_sub(1);
             }
             (Focus::Main, Screen::Playlist) => {
                 self.playlist_selection = self
@@ -1679,8 +1885,21 @@ impl App {
         self.screen = Screen::Library;
         self.focus = Focus::Main;
         self.playlist = None;
+        self.playlist_local = false;
         self.playlist_request = None;
+        self.local_playlist_request = None;
         self.library_selection = clamp_index(self.library_selection, self.playlists.len());
+        self.sync_selection();
+    }
+
+    fn go_local_playlists(&mut self) {
+        self.screen = Screen::LocalPlaylists;
+        self.focus = Focus::Main;
+        self.playlist = None;
+        self.playlist_local = false;
+        self.playlist_request = None;
+        self.local_playlist_request = None;
+        self.local_selection = clamp_index(self.local_selection, self.local_playlists.len());
         self.sync_selection();
     }
 
@@ -1688,7 +1907,9 @@ impl App {
         self.screen = Screen::Queue;
         self.focus = Focus::Main;
         self.playlist = None;
+        self.playlist_local = false;
         self.playlist_request = None;
+        self.local_playlist_request = None;
         self.queue_selection = clamp_index(self.queue_selection, self.queue.items.len());
         self.sync_selection();
     }
@@ -1697,10 +1918,24 @@ impl App {
         self.screen = Screen::Playlist;
         self.focus = Focus::Main;
         self.playlist = None;
+        self.playlist_local = false;
         self.playlist_request = Some(id.to_string());
+        self.local_playlist_request = None;
         self.playlist_selection = 0;
         self.sync_selection();
         vec![Command::OpenPlaylist(id.to_string())]
+    }
+
+    fn open_local_playlist(&mut self, id: &str) -> Vec<Command> {
+        self.screen = Screen::Playlist;
+        self.focus = Focus::Main;
+        self.playlist = None;
+        self.playlist_local = true;
+        self.playlist_request = None;
+        self.local_playlist_request = Some(id.to_string());
+        self.playlist_selection = 0;
+        self.sync_selection();
+        vec![Command::OpenLocalPlaylist(id.to_string())]
     }
 
     fn activate(&mut self) -> Vec<Command> {
@@ -1717,6 +1952,11 @@ impl App {
                 .cloned()
                 .map(|playlist| self.open_playlist(&playlist.id))
                 .unwrap_or_default(),
+            Screen::LocalPlaylists => self
+                .selected_playlist()
+                .cloned()
+                .map(|playlist| self.open_local_playlist(&playlist.id))
+                .unwrap_or_default(),
             Screen::Playlist => self
                 .selected_track()
                 .cloned()
@@ -1732,6 +1972,24 @@ impl App {
     }
 
     fn play_selected_playlist(&mut self) -> Vec<Command> {
+        if self.focus == Focus::Sidebar {
+            return self
+                .selected_playlist()
+                .map(|playlist| vec![Command::PlayPlaylist(playlist.id.clone())])
+                .unwrap_or_default();
+        }
+        if self.screen == Screen::Playlist && self.playlist_local {
+            return self
+                .open_playlist_id()
+                .map(|id| vec![Command::PlayLocalPlaylist(id)])
+                .unwrap_or_default();
+        }
+        if self.screen == Screen::LocalPlaylists {
+            return self
+                .selected_playlist()
+                .map(|playlist| vec![Command::PlayLocalPlaylist(playlist.id.clone())])
+                .unwrap_or_default();
+        }
         let id = match self.screen {
             Screen::Playlist => self.open_playlist_id(),
             _ => self.selected_playlist().map(|playlist| playlist.id.clone()),
@@ -1806,17 +2064,37 @@ impl App {
                     Vec::new()
                 })
                 .unwrap_or_default(),
+            Screen::LocalPlaylists => self
+                .selected_playlist()
+                .cloned()
+                .map(|playlist| {
+                    self.overlay = Some(Overlay::Confirm(ConfirmModal {
+                        title: "Delete local playlist".to_string(),
+                        message: format!("Delete {}? This cannot be undone.", playlist.name),
+                        action: ConfirmAction::DeleteLocalPlaylist(playlist.id),
+                    }));
+                    Vec::new()
+                })
+                .unwrap_or_default(),
             Screen::Playlist => {
                 let Some(id) = self.open_playlist_id() else {
                     return Vec::new();
                 };
                 if let Some(track) = self.selected_track().cloned() {
+                    let local = self.playlist_local;
                     self.overlay = Some(Overlay::Confirm(ConfirmModal {
                         title: "Remove track".to_string(),
                         message: format!("Remove {} from the playlist?", track.title),
-                        action: ConfirmAction::RemovePlaylistTrack {
-                            id,
-                            index: self.playlist_selection,
+                        action: if local {
+                            ConfirmAction::RemoveLocalPlaylistTrack {
+                                id,
+                                index: self.playlist_selection,
+                            }
+                        } else {
+                            ConfirmAction::RemovePlaylistTrack {
+                                id,
+                                index: self.playlist_selection,
+                            }
                         },
                     }));
                 }
@@ -1867,7 +2145,11 @@ impl App {
                 let from = self.playlist_selection;
                 self.playlist_selection = to;
                 self.sync_selection();
-                vec![Command::MovePlaylistTrack { id, from, to }]
+                if self.playlist_local {
+                    vec![Command::MoveLocalPlaylistTrack { id, from, to }]
+                } else {
+                    vec![Command::MovePlaylistTrack { id, from, to }]
+                }
             }
             Screen::Queue => {
                 let Some(to) = moved_index(self.queue_selection, delta, self.queue.items.len())
@@ -1879,7 +2161,7 @@ impl App {
                 self.sync_selection();
                 self.reorder_queue(from, to)
             }
-            Screen::Library => Vec::new(),
+            Screen::Library | Screen::LocalPlaylists => Vec::new(),
         }
     }
 
@@ -1893,14 +2175,41 @@ impl App {
     }
 
     fn open_create_playlist(&mut self) {
+        let local = self.focus == Focus::Main
+            && (self.screen == Screen::LocalPlaylists
+                || (self.screen == Screen::Playlist && self.playlist_local));
         self.overlay = Some(Overlay::Input(InputModal {
-            title: "New playlist".to_string(),
+            title: if local {
+                "New local playlist".to_string()
+            } else {
+                "New playlist".to_string()
+            },
             value: String::new(),
-            action: InputAction::CreatePlaylist,
+            action: if local {
+                InputAction::CreateLocalPlaylist
+            } else {
+                InputAction::CreatePlaylist
+            },
         }));
     }
 
     fn open_rename_playlist(&mut self) -> Vec<Command> {
+        if self.playlist_local {
+            let Some(playlist) = self
+                .playlist
+                .as_ref()
+                .map(|playlist| playlist.playlist.clone())
+            else {
+                return Vec::new();
+            };
+            self.overlay = Some(Overlay::Input(InputModal {
+                title: "Rename local playlist".to_string(),
+                value: playlist.name,
+                action: InputAction::RenameLocalPlaylist(playlist.id),
+            }));
+            return Vec::new();
+        }
+        let local = self.screen == Screen::LocalPlaylists && self.focus == Focus::Main;
         let playlist = match (self.focus, self.screen) {
             (Focus::Main, Screen::Playlist) => self
                 .playlist
@@ -1912,9 +2221,17 @@ impl App {
             return Vec::new();
         };
         self.overlay = Some(Overlay::Input(InputModal {
-            title: "Rename playlist".to_string(),
+            title: if local {
+                "Rename local playlist".to_string()
+            } else {
+                "Rename playlist".to_string()
+            },
             value: playlist.name,
-            action: InputAction::RenamePlaylist(playlist.id),
+            action: if local {
+                InputAction::RenameLocalPlaylist(playlist.id)
+            } else {
+                InputAction::RenamePlaylist(playlist.id)
+            },
         }));
         Vec::new()
     }
@@ -2598,5 +2915,185 @@ mod tests {
         });
         assert_eq!(app.queue.items[0].download, DownloadStatus::Downloaded);
         assert_eq!(app.queue_state.selected(), Some(0));
+    }
+
+    fn local_playlists() -> Vec<Playlist> {
+        vec![Playlist {
+            id: "lp1".to_string(),
+            name: "Mix".to_string(),
+            subtitle: "Local playlist".to_string(),
+            item_count: Some(2),
+            ..Default::default()
+        }]
+    }
+
+    fn local_detail() -> PlaylistDetail {
+        PlaylistDetail {
+            playlist: local_playlists()[0].clone(),
+            tracks: vec![track("v1"), track("v2")],
+        }
+    }
+
+    #[test]
+    fn local_playlist_view_opens_plays_and_edits_tracks() {
+        let mut app = App::new("http://localhost");
+        app.handle_daemon_event(DaemonEvent::LocalPlaylists(local_playlists()));
+        app.handle_key(key(KeyCode::Char('3')));
+        assert_eq!(app.screen, Screen::LocalPlaylists);
+
+        let commands = app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::OpenLocalPlaylist(id)] if id == "lp1"
+        ));
+        assert_eq!(app.screen, Screen::Playlist);
+        assert!(app.playlist_local);
+
+        app.handle_daemon_event(DaemonEvent::LocalPlaylist(local_detail()));
+        assert_eq!(app.playlist.as_ref().unwrap().tracks.len(), 2);
+
+        let commands = app.handle_key(key(KeyCode::Char('p')));
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::PlayLocalPlaylist(id)] if id == "lp1"
+        ));
+
+        let commands = app.handle_key(key(KeyCode::Char('J')));
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::MoveLocalPlaylistTrack { id, from: 0, to: 1 }] if id == "lp1"
+        ));
+
+        app.handle_key(key(KeyCode::Char('d')));
+        let commands = app.handle_key(key(KeyCode::Char('d')));
+        assert!(commands.is_empty());
+        assert!(matches!(
+            app.overlay,
+            Some(Overlay::Confirm(ConfirmModal {
+                action: ConfirmAction::RemoveLocalPlaylistTrack { ref id, index: 1 },
+                ..
+            })) if id == "lp1"
+        ));
+        let commands = app.handle_key(key(KeyCode::Char('y')));
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::RemoveLocalPlaylistTrack { id, index: 1 }] if id == "lp1"
+        ));
+
+        let commands = app.handle_key(key(KeyCode::Char('a')));
+        assert!(commands.is_empty());
+        assert!(matches!(app.overlay, Some(Overlay::PickPlaylist(_))));
+        let commands = app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::AddLocalPlaylistTrack { id, track }]
+                if id == "lp1" && track.track_id == "v2"
+        ));
+
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.screen, Screen::LocalPlaylists);
+    }
+
+    #[test]
+    fn local_playlist_list_creates_renames_and_deletes() {
+        let mut app = App::new("http://localhost");
+        app.handle_daemon_event(DaemonEvent::LocalPlaylists(local_playlists()));
+        app.handle_key(key(KeyCode::Char('3')));
+
+        app.handle_key(key(KeyCode::Char('n')));
+        for character in "Road trip".chars() {
+            app.handle_key(key(KeyCode::Char(character)));
+        }
+        let commands = app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::CreateLocalPlaylist { name }] if name == "Road trip"
+        ));
+
+        app.handle_key(key(KeyCode::Char('r')));
+        assert!(matches!(
+            app.overlay,
+            Some(Overlay::Input(InputModal {
+                action: InputAction::RenameLocalPlaylist(ref id),
+                ..
+            })) if id == "lp1"
+        ));
+        for character in " Edit".chars() {
+            app.handle_key(key(KeyCode::Char(character)));
+        }
+        let commands = app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::RenameLocalPlaylist { id, name }]
+                if id == "lp1" && name == "Mix Edit"
+        ));
+
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Char('d')));
+        assert!(matches!(
+            app.overlay,
+            Some(Overlay::Confirm(ConfirmModal {
+                action: ConfirmAction::DeleteLocalPlaylist(ref id),
+                ..
+            })) if id == "lp1"
+        ));
+        let commands = app.handle_key(key(KeyCode::Char('y')));
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::DeleteLocalPlaylist(id)] if id == "lp1"
+        ));
+    }
+
+    #[test]
+    fn deleting_the_open_local_playlist_returns_to_the_local_list() {
+        let mut app = App::new("http://localhost");
+        app.handle_daemon_event(DaemonEvent::LocalPlaylists(local_playlists()));
+        app.screen = Screen::Playlist;
+        app.playlist_local = true;
+        app.playlist = Some(local_detail());
+        app.sync_selection();
+        let commands =
+            app.run_confirm_action(ConfirmAction::DeleteLocalPlaylist("lp1".to_string()));
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::DeleteLocalPlaylist(id)] if id == "lp1"
+        ));
+        assert_eq!(app.screen, Screen::LocalPlaylists);
+        assert!(app.playlist.is_none());
+    }
+
+    #[test]
+    fn local_playlist_stays_open_when_the_provider_changes() {
+        use recvrd_api::{AuthStatus, ProviderInfo};
+
+        let mut app = App::new("http://localhost");
+        app.handle_daemon_event(DaemonEvent::Providers(vec![
+            ProviderInfo::with_defaults(ProviderId::Youtube, AuthStatus::default()),
+            ProviderInfo::with_defaults(ProviderId::Rss, AuthStatus::default()),
+        ]));
+        app.handle_daemon_event(DaemonEvent::LocalPlaylists(local_playlists()));
+        app.handle_key(key(KeyCode::Char('3')));
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_daemon_event(DaemonEvent::LocalPlaylist(local_detail()));
+        app.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(app.provider, ProviderId::Rss);
+        assert_eq!(app.screen, Screen::Playlist);
+        assert!(app.playlist_local);
+        assert_eq!(app.playlist.as_ref().unwrap().playlist.id, "lp1");
+    }
+
+    #[test]
+    fn local_playlist_error_returns_to_the_local_list() {
+        let mut app = App::new("http://localhost");
+        app.screen = Screen::Playlist;
+        app.playlist_local = true;
+        app.local_playlist_request = Some("missing".to_string());
+        app.handle_daemon_event(DaemonEvent::LocalPlaylistError {
+            id: "missing".to_string(),
+            message: "not found".to_string(),
+        });
+        assert_eq!(app.screen, Screen::LocalPlaylists);
+        assert!(app.playlist.is_none());
+        assert_eq!(app.toasts.len(), 1);
     }
 }

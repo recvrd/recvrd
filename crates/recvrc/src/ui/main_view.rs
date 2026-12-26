@@ -19,12 +19,14 @@ pub fn render(
     area: Rect,
     app: &App,
     library_state: &mut TableState,
+    local_state: &mut TableState,
     playlist_state: &mut TableState,
     queue_state: &mut ListState,
     hitmap: &mut HitMap,
 ) {
     match app.screen {
         Screen::Library => render_library(frame, area, app, library_state, hitmap),
+        Screen::LocalPlaylists => render_local_playlists(frame, area, app, local_state, hitmap),
         Screen::Playlist => render_playlist(frame, area, app, playlist_state, hitmap),
         Screen::Queue => render_queue(frame, area, app, queue_state, hitmap),
     }
@@ -120,6 +122,56 @@ fn render_library(
     );
 }
 
+fn render_local_playlists(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    state: &mut TableState,
+    hitmap: &mut HitMap,
+) {
+    let block = block(format!(" Local playlists · {} ", app.local_playlists.len()));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    if app.local_playlists.is_empty() {
+        empty(frame, inner, "No local playlists. Press n to create one.");
+        return;
+    }
+    let rows = app.local_playlists.iter().map(|playlist| {
+        Row::new(vec![
+            Cell::from(playlist.name.clone()),
+            Cell::from(
+                playlist
+                    .item_count
+                    .map(|count| count.to_string())
+                    .unwrap_or_default(),
+            )
+            .style(Style::default().fg(FG_MUTED)),
+        ])
+    });
+    let header = Row::new(vec![Cell::from("Name"), Cell::from("Tracks")])
+        .style(Style::default().fg(FG_MUTED).add_modifier(Modifier::BOLD));
+    let table = Table::new(rows, [Constraint::Min(20), Constraint::Length(8)])
+        .header(header)
+        .style(Style::default().bg(BG).fg(FG))
+        .row_highlight_style(
+            Style::default()
+                .bg(SELECTION)
+                .fg(FG)
+                .add_modifier(Modifier::BOLD),
+        );
+    frame.render_stateful_widget(table, inner, state);
+    register_table_rows(
+        inner,
+        app.local_playlists.len(),
+        state.offset(),
+        hitmap,
+        Hit::LocalPlaylistRow,
+    );
+}
+
 fn render_playlist(
     frame: &mut Frame,
     area: Rect,
@@ -127,11 +179,16 @@ fn render_playlist(
     state: &mut TableState,
     hitmap: &mut HitMap,
 ) {
+    let kind = if app.playlist_local {
+        "Local playlist"
+    } else {
+        "Playlist"
+    };
     let title = app
         .playlist
         .as_ref()
         .map(|playlist| {
-            let mut title = format!(" Playlist · {}", playlist.playlist.name);
+            let mut title = format!(" {kind} · {}", playlist.playlist.name);
             if let Some(author) = &playlist.playlist.author
                 && !author.is_empty()
             {
@@ -142,7 +199,7 @@ fn render_playlist(
             }
             format!("{title} ")
         })
-        .unwrap_or_else(|| " Playlist ".to_string());
+        .unwrap_or_else(|| format!(" {kind} "));
     let block = block(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);

@@ -34,10 +34,11 @@ pub fn render(
 
     let library_active = app.screen == Screen::Library && app.focus != Focus::Sidebar;
     let queue_active = app.screen == Screen::Queue;
+    let local_active = app.screen == Screen::LocalPlaylists && app.focus != Focus::Sidebar;
     render_nav(
         frame,
         Rect::new(inner.x, inner.y, inner.width, 1),
-        "[L] Library",
+        "[1] Library",
         library_active,
         hitmap,
         Nav::Library,
@@ -45,12 +46,20 @@ pub fn render(
     render_nav(
         frame,
         Rect::new(inner.x, inner.y.saturating_add(1), inner.width, 1),
-        &format!("[Q] Queue  {}", app.queue.items.len()),
+        &format!("[2] Queue  {}", app.queue.items.len()),
         queue_active,
         hitmap,
         Nav::Queue,
     );
-    if inner.height <= 3 {
+    render_nav(
+        frame,
+        Rect::new(inner.x, inner.y.saturating_add(2), inner.width, 1),
+        &format!("[3] Local playlists  {}", app.local_playlists.len()),
+        local_active,
+        hitmap,
+        Nav::LocalPlaylists,
+    );
+    if inner.height <= 4 {
         return;
     }
     frame.render_widget(
@@ -58,14 +67,14 @@ pub fn render(
             "─".repeat(usize::from(inner.width)),
             Style::default().fg(FG_MUTED),
         ))),
-        Rect::new(inner.x, inner.y.saturating_add(2), inner.width, 1),
+        Rect::new(inner.x, inner.y.saturating_add(3), inner.width, 1),
     );
 
     let list_area = Rect::new(
         inner.x,
-        inner.y.saturating_add(3),
+        inner.y.saturating_add(4),
         inner.width,
-        inner.height.saturating_sub(3),
+        inner.height.saturating_sub(4),
     );
     if list_area.height == 0 {
         return;

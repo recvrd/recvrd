@@ -8,6 +8,7 @@ pub mod events;
 pub mod history;
 pub mod local_playlists;
 pub mod model;
+pub mod opml;
 pub mod paths;
 pub mod playback;
 pub mod settings;

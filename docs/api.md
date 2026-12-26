@@ -102,6 +102,8 @@ configured provider.
 | POST | `/api/local-playlists/{id}/tracks/remove` | Remove one track (`{index}`) |
 | POST | `/api/local-playlists/{id}/tracks/reorder` | Reorder one track (`{from,to}`) |
 | POST | `/api/local-playlists/{id}/play` | Replace the queue and play the playlist |
+| GET | `/api/local-playlists/{id}/opml` | Export a local playlist as an OPML 2.0 attachment |
+| POST | `/api/local-playlists/import` | Import OPML 2.0 text (`{opml}`) as a new local playlist |
 | GET | `/api/search?provider=...&q=...` | Track and playlist search |
 | GET | `/api/tracks/{provider}/{track_id}` | Full track detail and description |
 | GET | `/api/tracks/{provider}/{track_id}/stats` | File, audio, playback and history facts. URL queries and tokens are removed. |
@@ -723,6 +725,22 @@ missing local file. It logs a warning for each skipped track. In offline mode,
 it also skips uncached remote tracks. The route returns 400 when no track can
 play.
 
+`GET /api/local-playlists/{id}/opml` returns an OPML 2.0 document as an
+`application/xml` attachment. The head carries the playlist title, one
+`<outline>` names the playlist, and each track is a child outline with
+`type="track"`, `text`, `provider`, `trackId`, `artist`, `album`, `duration`,
+and either a redacted remote `url` or a local `path`. Remote URL credentials,
+queries and fragments are stripped. Local tracks carry `path` and `trackId`.
+
+`POST /api/local-playlists/import` takes `{"opml":"..."}` and returns 201 with
+`{"playlist": PlaylistDetail, "imported": number, "skipped": [...]}`. Each
+skipped entry reports `title`, `provider`, `track_id` and `reason`. Import
+matches entries by provider and track ID; local entries also require an
+existing path. Unknown providers, invalid track IDs and missing local files
+are skipped and reported. Documents with a DTD, an entity declaration or a
+size over 2 MiB are rejected with 400. The playlist title comes from the OPML
+`<title>`, falling back to `Imported playlist`.
+
 ```sh
 # Create a local playlist. The response is 201 with the new Playlist.
 curl -X POST http://127.0.0.1:8080/api/local-playlists \
@@ -752,6 +770,12 @@ curl -X PUT http://127.0.0.1:8080/api/local-playlists/0123456789abcdef0123456789
   -H 'content-type: application/json' \
   -d '{"name":"Road trip"}'
 curl -X DELETE http://127.0.0.1:8080/api/local-playlists/0123456789abcdef0123456789abcdef
+
+# Export and import OPML.
+curl -OJ http://127.0.0.1:8080/api/local-playlists/0123456789abcdef0123456789abcdef/opml
+curl -X POST http://127.0.0.1:8080/api/local-playlists/import \
+  -H 'content-type: application/json' \
+  --data-binary "$(jq -Rs '{opml: .}' mix.opml)"
 ```
 
 ### Playback and queue

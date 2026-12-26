@@ -14,14 +14,15 @@ use recvrd_api::{
     AuthStatus as ApiAuthStatus, CacheCleanRequest, CacheCleanResult, CacheScope, CacheSizes,
     CreatePlaylistRequest, DownloadStatus, DownloadSummary, ErrorEnvelope, Event, EventKind,
     HistoryEntry as ApiHistoryEntry, LocalPlaylistNameRequest, MovePlaylistTrackRequest, MusicApi,
-    OfflineRequest, OkResponse, PlayNextRequest, PlayPlaylistRequest, PlayTrackRequest,
-    PlaybackModeRequest, PlaybackSnapshot as ApiPlaybackSnapshot, PlaybackState, Playlist,
-    PlaylistDetail, PlaylistEditError, PlaylistLink, ProviderInfo, Queue as ApiQueue,
-    QueueItem as ApiQueueItem, QueuePosition, QueueRequest, RemoveLocalPlaylistTrackRequest,
-    RemovePlaylistTracksRequest, RemoveQueueRequest, ReorderLocalPlaylistTrackRequest,
-    ReorderQueueRequest, RepeatMode as ApiRepeatMode, RepeatRequest, RetryDownloadRequest, RssFeed,
-    SearchResults, SeekRequest, SetTrackLikeRequest, ShuffleRequest, Status, TidalLoginStatus,
-    Track, TrackAudioStats, TrackDetail, TrackFileStats, TrackHistoryStats, TrackPlaybackStats,
+    OfflineRequest, OkResponse, OpmlImportRequest, OpmlImportResult, OpmlImportSkipped,
+    PlayNextRequest, PlayPlaylistRequest, PlayTrackRequest, PlaybackModeRequest,
+    PlaybackSnapshot as ApiPlaybackSnapshot, PlaybackState, Playlist, PlaylistDetail,
+    PlaylistEditError, PlaylistLink, ProviderInfo, Queue as ApiQueue, QueueItem as ApiQueueItem,
+    QueuePosition, QueueRequest, RemoveLocalPlaylistTrackRequest, RemovePlaylistTracksRequest,
+    RemoveQueueRequest, ReorderLocalPlaylistTrackRequest, ReorderQueueRequest,
+    RepeatMode as ApiRepeatMode, RepeatRequest, RetryDownloadRequest, RssFeed, SearchResults,
+    SeekRequest, SetTrackLikeRequest, ShuffleRequest, Status, TidalLoginStatus, Track,
+    TrackAudioStats, TrackDetail, TrackFileStats, TrackHistoryStats, TrackPlaybackStats,
     TrackStats, UpdatePlaylistRequest, VisualizerFrame, VolumeRequest,
 };
 use recvrd_core::{
@@ -261,12 +262,14 @@ pub fn router<S: AudioSink + Send + 'static>(state: AppState<S>) -> Router {
             "/api/local-playlists",
             get(list_local_playlists).post(create_local_playlist),
         )
+        .route("/api/local-playlists/import", post(import_local_playlist))
         .route(
             "/api/local-playlists/{id}",
             get(get_local_playlist)
                 .put(rename_local_playlist)
                 .delete(delete_local_playlist),
         )
+        .route("/api/local-playlists/{id}/opml", get(export_local_playlist))
         .route(
             "/api/local-playlists/{id}/tracks",
             post(add_local_playlist_track),
@@ -905,6 +908,10 @@ async fn list_local_playlists<S: AudioSink + Send + 'static>(
     )
 }
 
+fn notify_local_playlists_changed<S: AudioSink + Send + 'static>(state: &AppState<S>) {
+    state.events.publish(CoreEvent::LibraryChanged);
+}
+
 async fn create_local_playlist<S: AudioSink + Send + 'static>(
     State(state): State<AppState<S>>,
     Json(request): Json<LocalPlaylistNameRequest>,
@@ -913,6 +920,7 @@ async fn create_local_playlist<S: AudioSink + Send + 'static>(
         .local_playlists
         .create(&request.name)
         .map_err(local_playlist_failure)?;
+    notify_local_playlists_changed(&state);
     Ok((
         StatusCode::CREATED,
         Json(local_playlist_dto(&playlist.summary())),
@@ -939,6 +947,7 @@ async fn rename_local_playlist<S: AudioSink + Send + 'static>(
         .local_playlists
         .rename(&id, &request.name)
         .map_err(local_playlist_failure)?;
+    notify_local_playlists_changed(&state);
     Ok(Json(local_playlist_dto(&playlist.summary())))
 }
 
@@ -950,6 +959,7 @@ async fn delete_local_playlist<S: AudioSink + Send + 'static>(
         .local_playlists
         .delete(&id)
         .map_err(local_playlist_failure)?;
+    notify_local_playlists_changed(&state);
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -962,6 +972,7 @@ async fn add_local_playlist_track<S: AudioSink + Send + 'static>(
         .local_playlists
         .add_track(&id, core_track(request.track))
         .map_err(local_playlist_failure)?;
+    notify_local_playlists_changed(&state);
     Ok(Json(local_playlist_detail(&state, &playlist)))
 }
 
@@ -974,6 +985,7 @@ async fn remove_local_playlist_track<S: AudioSink + Send + 'static>(
         .local_playlists
         .remove_track(&id, request.index)
         .map_err(local_playlist_failure)?;
+    notify_local_playlists_changed(&state);
     Ok(Json(local_playlist_detail(&state, &playlist)))
 }
 
@@ -986,7 +998,156 @@ async fn reorder_local_playlist_track<S: AudioSink + Send + 'static>(
         .local_playlists
         .reorder_track(&id, request.from, request.to)
         .map_err(local_playlist_failure)?;
+    notify_local_playlists_changed(&state);
     Ok(Json(local_playlist_detail(&state, &playlist)))
+}
+
+/// Export one local playlist as an OPML 2.0 attachment.
+async fn export_local_playlist<S: AudioSink + Send + 'static>(
+    State(state): State<AppState<S>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, ApiFailure> {
+    let playlist = state
+        .local_playlists
+        .get(&id)
+        .map_err(local_playlist_failure)?;
+    let xml = recvrd_core::opml::export_opml(&playlist);
+    let filename = opml_filename(&playlist.name);
+    let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+        .map_err(|error| ApiFailure::internal(error.to_string()))?;
+    let mut response = xml.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/xml; charset=utf-8"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CONTENT_DISPOSITION, disposition);
+    Ok(response)
+}
+
+/// Import one OPML 2.0 document as a new local playlist.
+async fn import_local_playlist<S: AudioSink + Send + 'static>(
+    State(state): State<AppState<S>>,
+    Json(request): Json<OpmlImportRequest>,
+) -> Result<(StatusCode, Json<OpmlImportResult>), ApiFailure> {
+    let parsed = recvrd_core::opml::parse_opml(&request.opml)
+        .map_err(|error| ApiFailure::bad_request(error.to_string()))?;
+    let title = {
+        let title = parsed.title.trim();
+        if title.is_empty() {
+            "Imported playlist".to_string()
+        } else {
+            title.to_string()
+        }
+    };
+    let mut tracks = Vec::new();
+    let mut skipped = Vec::new();
+    for entry in parsed.tracks {
+        match opml_entry_to_track(&entry) {
+            Ok(track) => tracks.push(track),
+            Err(reason) => skipped.push(OpmlImportSkipped {
+                title: entry.title,
+                provider: entry.provider,
+                track_id: entry.track_id,
+                reason,
+            }),
+        }
+    }
+    let imported = tracks.len();
+    let playlist = state
+        .local_playlists
+        .create_with_tracks(&title, tracks)
+        .map_err(local_playlist_failure)?;
+    notify_local_playlists_changed(&state);
+    Ok((
+        StatusCode::CREATED,
+        Json(OpmlImportResult {
+            playlist: local_playlist_detail(&state, &playlist),
+            imported,
+            skipped,
+        }),
+    ))
+}
+
+/// Build one core track from an OPML outline. Return the skip reason
+/// when the provider or track is unknown, or when a local file is
+/// missing.
+fn opml_entry_to_track(entry: &recvrd_core::opml::OpmlTrack) -> Result<recvrd_core::Track, String> {
+    let provider = entry
+        .provider
+        .parse::<ProviderId>()
+        .map_err(|_| format!("unknown provider {}", entry.provider))?;
+    if !provider.validate_id(&entry.track_id) {
+        return Err(format!("unknown track {}:{}", provider, entry.track_id));
+    }
+    let source = if provider == ProviderId::Local {
+        let path = entry
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| "local track has no path".to_string())?;
+        let path = path.strip_prefix("file://").unwrap_or(path);
+        let metadata = std::fs::metadata(path).map_err(|_| "local file is missing".to_string())?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err("local file is missing".to_string());
+        }
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path));
+        Some(Box::new(common_structs::TrackSource {
+            url: format!("file://{}", path.display()),
+            mime: None,
+            length: None,
+            seekable: true,
+            kind: common_structs::MediaKind::Audio,
+        }))
+    } else {
+        entry.url.clone().map(|url| {
+            Box::new(common_structs::TrackSource {
+                url,
+                mime: None,
+                length: None,
+                seekable: true,
+                kind: common_structs::MediaKind::Audio,
+            })
+        })
+    };
+    Ok(recvrd_core::Track {
+        provider,
+        track_id: entry.track_id.clone(),
+        title: if entry.title.trim().is_empty() {
+            entry.track_id.clone()
+        } else {
+            entry.title.clone()
+        },
+        author: entry.artist.clone(),
+        album: entry.album.clone(),
+        duration: entry.duration.clone(),
+        source,
+        metadata: None,
+        liked: None,
+    })
+}
+
+/// Build a safe `.opml` attachment filename from a playlist name.
+fn opml_filename(name: &str) -> String {
+    let mut stem = String::new();
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() {
+            stem.push(character.to_ascii_lowercase());
+        } else if !stem.is_empty() && !stem.ends_with('-') {
+            stem.push('-');
+        }
+        if stem.len() >= 60 {
+            break;
+        }
+    }
+    let stem = stem.trim_matches('-');
+    if stem.is_empty() {
+        "playlist.opml".to_string()
+    } else {
+        format!("{stem}.opml")
+    }
 }
 
 /// Replace the queue with a local playlist and start the first playable
@@ -6699,6 +6860,118 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn local_playlist_exports_opml_without_url_queries() {
+        let (base, server) = start_server(test_state()).await;
+        let client = reqwest::Client::new();
+        let id = create_test_local_playlist(&base, &client).await;
+        let mut track = playlist_track(ProviderId::Youtube, "abcdefghijk", "Song");
+        track.source = Some(Box::new(common_structs::TrackSource {
+            url: "https://example.com/audio.mp3?token=secret#part".to_string(),
+            mime: Some("audio/mpeg".to_string()),
+            length: None,
+            seekable: true,
+            kind: common_structs::MediaKind::Audio,
+        }));
+        add_test_local_playlist_track(&base, &client, &id, track).await;
+
+        let response = client
+            .get(format!("{base}/api/local-playlists/{id}/opml"))
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert!(
+            response.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("application/xml")
+        );
+        let disposition = response.headers()["content-disposition"].to_str().unwrap();
+        assert_eq!(disposition, "attachment; filename=\"mix.opml\"");
+        let body = response.text().await.unwrap();
+        assert!(body.contains("type=\"track\""));
+        assert!(body.contains("trackId=\"abcdefghijk\""));
+        assert!(body.contains("url=\"https://example.com/audio.mp3\""));
+        assert!(!body.contains("secret"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn local_playlist_import_reports_skipped_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let local_path = dir.path().join("song.mp3");
+        std::fs::write(&local_path, b"audio").unwrap();
+        let state = test_state_in_with_providers(
+            dir.path(),
+            Arc::new(MockMusicApi::default()),
+            Arc::new(MockDownloads::default()),
+            vec![ProviderId::Local, ProviderId::Rss, ProviderId::Youtube],
+        );
+        let (base, server) = start_server(state).await;
+        let client = reqwest::Client::new();
+        let opml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <opml version="2.0">
+              <head><title>Imported Mix</title></head>
+              <body>
+                <outline text="Imported Mix">
+                  <outline type="track" text="YouTube Song" provider="youtube" trackId="abcdefghijk" artist="Artist" album="Album" duration="3:24" url="https://example.com/song.mp3?token=hidden"/>
+                  <outline type="track" text="Local Song" provider="local" trackId="{}" path="{}"/>
+                  <outline type="track" text="Unknown Provider" provider="spotify" trackId="abc"/>
+                  <outline type="track" text="Bad Track" provider="youtube" trackId="short"/>
+                  <outline type="track" text="Missing Local" provider="local" trackId="{}" path="{}"/>
+                </outline>
+              </body>
+            </opml>"#,
+            "b".repeat(32),
+            local_path.display(),
+            "c".repeat(32),
+            dir.path().join("missing.mp3").display(),
+        );
+
+        let response = client
+            .post(format!("{base}/api/local-playlists/import"))
+            .json(&OpmlImportRequest { opml })
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), reqwest::StatusCode::CREATED);
+        let result: OpmlImportResult = response.json().await.unwrap();
+        assert_eq!(result.imported, 2);
+        assert_eq!(result.skipped.len(), 3);
+        assert_eq!(result.skipped[0].reason, "unknown provider spotify");
+        assert_eq!(result.skipped[1].reason, "unknown track youtube:short");
+        assert_eq!(result.skipped[2].reason, "local file is missing");
+        assert_eq!(result.playlist.playlist.name, "Imported Mix");
+        assert_eq!(result.playlist.tracks.len(), 2);
+        assert_eq!(result.playlist.tracks[0].provider, ProviderId::Youtube);
+        assert_eq!(result.playlist.tracks[0].title, "YouTube Song");
+        assert_eq!(result.playlist.tracks[1].provider, ProviderId::Local);
+        assert!(result.playlist.tracks[1].cached);
+        assert!(result.playlist.tracks[0].source.is_some());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn local_playlist_import_rejects_dtds() {
+        let (base, server) = start_server(test_state()).await;
+        let response = reqwest::Client::new()
+            .post(format!("{base}/api/local-playlists/import"))
+            .json(&OpmlImportRequest {
+                opml: r#"<!DOCTYPE opml [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><opml version="2.0"><body/></opml>"#.to_string(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "bad_request");
         server.abort();
     }
 

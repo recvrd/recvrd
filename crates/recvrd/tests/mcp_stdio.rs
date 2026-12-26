@@ -150,7 +150,7 @@ async fn mcp_stdio_lists_tools_and_exits_on_eof() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 36);
+    assert_eq!(names.len(), 47);
     assert!(names.contains(&"search"));
     assert!(names.contains(&"download_status"));
     assert!(names.contains(&"create_playlist"));
@@ -163,6 +163,9 @@ async fn mcp_stdio_lists_tools_and_exits_on_eof() {
     assert!(names.contains(&"rss_list_feeds"));
     assert!(names.contains(&"rss_add_feed"));
     assert!(names.contains(&"rss_refresh_feeds"));
+    assert!(names.contains(&"list_local_playlists"));
+    assert!(names.contains(&"export_local_playlist_opml"));
+    assert!(names.contains(&"import_local_playlist_opml"));
 
     send(
         &mut stdin,

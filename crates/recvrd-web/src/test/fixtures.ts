@@ -58,6 +58,15 @@ export function makePlaylist(id: string, overrides: Partial<Playlist> = {}): Pla
   };
 }
 
+export function makeLocalPlaylist(id: string, overrides: Partial<Playlist> = {}): Playlist {
+  return makePlaylist(id, {
+    name: `Local playlist ${id}`,
+    subtitle: 'Local playlist',
+    item_count: 0,
+    ...overrides,
+  });
+}
+
 export function makePlaylistDetail(
   playlist: Playlist,
   tracks: Track[],
@@ -202,6 +211,13 @@ export function makeApi(
   let queue = initialQueue;
   let providers = [makeProviderInfo()];
   const playlists = [makePlaylist('p1'), makePlaylist('p2')];
+  const localPlaylists: Playlist[] = [];
+  const localTracks = new Map<string, Track[]>();
+  const localDetail = (id: string): PlaylistDetail => {
+    const playlist =
+      localPlaylists.find((entry) => entry.id === id) ?? makeLocalPlaylist(id);
+    return makePlaylistDetail(playlist, localTracks.get(id) ?? []);
+  };
   const tracks = [makeTrack('v1'), makeTrack('v2')];
   const feeds = [makeRssFeed()];
 
@@ -285,6 +301,78 @@ export function makeApi(
       const [moved] = tracks.splice(from, 1);
       tracks.splice(to, 0, moved);
       return tracks;
+    }),
+    localPlaylists: vi.fn(async () => localPlaylists),
+    localPlaylist: vi.fn(async (id: string) => localDetail(id)),
+    createLocalPlaylist: vi.fn(async (name: string) => {
+      const playlist = makeLocalPlaylist(`local-${localPlaylists.length + 1}`, {
+        name,
+        item_count: 0,
+      });
+      localPlaylists.push(playlist);
+      localTracks.set(playlist.id, []);
+      return playlist;
+    }),
+    updateLocalPlaylist: vi.fn(async (id: string, name: string) => {
+      const playlist =
+        localPlaylists.find((entry) => entry.id === id) ??
+        makeLocalPlaylist(id, { name });
+      playlist.name = name;
+      return { ...playlist };
+    }),
+    deleteLocalPlaylist: vi.fn(async (id: string) => {
+      const index = localPlaylists.findIndex((entry) => entry.id === id);
+      if (index >= 0) localPlaylists.splice(index, 1);
+      localTracks.delete(id);
+      return { ok: true };
+    }),
+    addLocalPlaylistTrack: vi.fn(async (id: string, track: Track) => {
+      const list = localTracks.get(id) ?? [];
+      list.push(track);
+      localTracks.set(id, list);
+      return localDetail(id);
+    }),
+    removeLocalPlaylistTrack: vi.fn(async (id: string, index: number) => {
+      const list = localTracks.get(id) ?? [];
+      list.splice(index, 1);
+      localTracks.set(id, list);
+      return localDetail(id);
+    }),
+    reorderLocalPlaylistTrack: vi.fn(async (id: string, from: number, to: number) => {
+      const list = localTracks.get(id) ?? [];
+      const [moved] = list.splice(from, 1);
+      if (moved) list.splice(to, 0, moved);
+      localTracks.set(id, list);
+      return localDetail(id);
+    }),
+    playLocalPlaylist: vi.fn(async (id: string) => {
+      const detail = localDetail(id);
+      const current = detail.tracks[0] ?? null;
+      status = makeStatus({
+        playback: {
+          ...status.playback,
+          state: current ? 'playing' : 'stopped',
+          current,
+        },
+      });
+      queue = makeQueue(detail.tracks);
+      return status;
+    }),
+    localPlaylistOpmlUrl: vi.fn(
+      (id: string) => `/api/local-playlists/${encodeURIComponent(id)}/opml`,
+    ),
+    importLocalPlaylist: vi.fn(async (opml: string) => {
+      const playlist = makeLocalPlaylist(`local-${localPlaylists.length + 1}`, {
+        name: 'Imported playlist',
+        item_count: 0,
+      });
+      localPlaylists.push(playlist);
+      localTracks.set(playlist.id, []);
+      return {
+        playlist: makePlaylistDetail(playlist, []),
+        imported: 0,
+        skipped: opml.includes('skip') ? [{ title: 'Skipped', provider: 'x', track_id: 'y', reason: 'unknown provider x' }] : [],
+      };
     }),
     queue: vi.fn(async () => queue),
     history: vi.fn(async () => []),

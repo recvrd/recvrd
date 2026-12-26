@@ -17,6 +17,7 @@
     ongeekstats,
     onretry,
     onlike,
+    canlike,
     onremove,
     onmoveup,
     onmovedown,
@@ -35,6 +36,7 @@
     ongeekstats: (track: Track) => void;
     onretry: (track: Track) => void;
     onlike?: (track: Track) => void;
+    canlike?: (track: Track) => boolean;
     onremove?: (index: number) => void;
     onmoveup?: (index: number) => void;
     onmovedown?: (index: number) => void;
@@ -92,7 +94,7 @@
         action: () => onretry(menu!.track),
       },
     ];
-    if (onlike) {
+    if (onlike && (!canlike || canlike(menu.track))) {
       items.push({
         label: menu.track.liked === true ? 'Unlike' : 'Like',
         action: () => onlike(menu!.track),

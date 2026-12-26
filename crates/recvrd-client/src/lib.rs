@@ -6,12 +6,14 @@
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use recvrd_api::{
-    AddPlaylistTracksRequest, AddRssFeedRequest, CreatePlaylistRequest, ErrorEnvelope, Event,
-    MovePlaylistTrackRequest, OfflineRequest, OkResponse, PlayNextRequest, PlayPlaylistRequest,
-    PlayTrackRequest, Playlist, PlaylistDetail, ProviderId, ProviderInfo, Queue, QueuePosition,
-    QueueRequest, RemovePlaylistTracksRequest, RemoveQueueRequest, ReorderQueueRequest,
-    RepeatRequest, RetryDownloadRequest, RssFeed, SearchResults, SeekRequest, ShuffleRequest,
-    Status, Track, TrackDetail, TrackKey, UpdatePlaylistRequest, VolumeRequest,
+    AddLocalPlaylistTrackRequest, AddPlaylistTracksRequest, AddRssFeedRequest,
+    CreatePlaylistRequest, ErrorEnvelope, Event, LocalPlaylistNameRequest,
+    MovePlaylistTrackRequest, OfflineRequest, OkResponse, OpmlImportRequest, OpmlImportResult,
+    PlayNextRequest, PlayPlaylistRequest, PlayTrackRequest, Playlist, PlaylistDetail, ProviderId,
+    ProviderInfo, Queue, QueuePosition, QueueRequest, RemoveLocalPlaylistTrackRequest,
+    RemovePlaylistTracksRequest, RemoveQueueRequest, ReorderLocalPlaylistTrackRequest,
+    ReorderQueueRequest, RepeatRequest, RetryDownloadRequest, RssFeed, SearchResults, SeekRequest,
+    ShuffleRequest, Status, Track, TrackDetail, TrackKey, UpdatePlaylistRequest, VolumeRequest,
 };
 use reqwest::header::ACCEPT;
 use std::fmt;
@@ -290,6 +292,140 @@ impl DaemonClient {
             provider.as_str()
         ))
         .await
+    }
+
+    /// Return all daemon-local playlists.
+    pub async fn local_playlists(&self) -> Result<Vec<Playlist>, DaemonError> {
+        self.get("/api/local-playlists").await
+    }
+
+    /// Return one daemon-local playlist and its tracks.
+    pub async fn local_playlist(&self, playlist_id: &str) -> Result<PlaylistDetail, DaemonError> {
+        self.get(&format!("/api/local-playlists/{}", encode(playlist_id)))
+            .await
+    }
+
+    /// Create a daemon-local playlist.
+    pub async fn create_local_playlist(&self, name: &str) -> Result<Playlist, DaemonError> {
+        self.post(
+            "/api/local-playlists",
+            &LocalPlaylistNameRequest {
+                name: name.to_string(),
+            },
+        )
+        .await
+    }
+
+    /// Rename a daemon-local playlist.
+    pub async fn update_local_playlist(
+        &self,
+        playlist_id: &str,
+        name: &str,
+    ) -> Result<Playlist, DaemonError> {
+        self.put(
+            &format!("/api/local-playlists/{}", encode(playlist_id)),
+            &LocalPlaylistNameRequest {
+                name: name.to_string(),
+            },
+        )
+        .await
+    }
+
+    /// Delete a daemon-local playlist.
+    pub async fn delete_local_playlist(
+        &self,
+        playlist_id: &str,
+    ) -> Result<OkResponse, DaemonError> {
+        self.delete(&format!("/api/local-playlists/{}", encode(playlist_id)))
+            .await
+    }
+
+    /// Add one track to a daemon-local playlist.
+    pub async fn add_local_playlist_track(
+        &self,
+        playlist_id: &str,
+        track: Track,
+    ) -> Result<PlaylistDetail, DaemonError> {
+        self.post(
+            &format!("/api/local-playlists/{}/tracks", encode(playlist_id)),
+            &AddLocalPlaylistTrackRequest { track },
+        )
+        .await
+    }
+
+    /// Remove one track from a daemon-local playlist.
+    pub async fn remove_local_playlist_track(
+        &self,
+        playlist_id: &str,
+        index: usize,
+    ) -> Result<PlaylistDetail, DaemonError> {
+        self.post(
+            &format!("/api/local-playlists/{}/tracks/remove", encode(playlist_id)),
+            &RemoveLocalPlaylistTrackRequest { index },
+        )
+        .await
+    }
+
+    /// Move one track in a daemon-local playlist.
+    pub async fn reorder_local_playlist_track(
+        &self,
+        playlist_id: &str,
+        from: usize,
+        to: usize,
+    ) -> Result<PlaylistDetail, DaemonError> {
+        self.post(
+            &format!(
+                "/api/local-playlists/{}/tracks/reorder",
+                encode(playlist_id)
+            ),
+            &ReorderLocalPlaylistTrackRequest { from, to },
+        )
+        .await
+    }
+
+    /// Replace the queue with a daemon-local playlist and start playback.
+    pub async fn play_local_playlist(&self, playlist_id: &str) -> Result<Status, DaemonError> {
+        self.post(
+            &format!("/api/local-playlists/{}/play", encode(playlist_id)),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    /// Import an OPML 2.0 document as a new daemon-local playlist.
+    pub async fn import_local_playlist(&self, opml: &str) -> Result<OpmlImportResult, DaemonError> {
+        self.post(
+            "/api/local-playlists/import",
+            &OpmlImportRequest {
+                opml: opml.to_string(),
+            },
+        )
+        .await
+    }
+
+    /// Return the export URL for one daemon-local playlist.
+    pub fn local_playlist_opml_url(&self, playlist_id: &str) -> String {
+        format!(
+            "{}/api/local-playlists/{}/opml",
+            self.base_url,
+            encode(playlist_id)
+        )
+    }
+
+    /// Export one daemon-local playlist as OPML 2.0 text.
+    pub async fn local_playlist_opml(&self, playlist_id: &str) -> Result<String, DaemonError> {
+        let response = self
+            .http
+            .get(self.local_playlist_opml_url(playlist_id))
+            .send()
+            .await
+            .map_err(|error| DaemonError::unavailable(&self.base_url, error))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let envelope = response.json::<ErrorEnvelope>().await.ok();
+            return Err(DaemonError::response(status, envelope));
+        }
+        response.text().await.map_err(DaemonError::invalid_response)
     }
 
     /// Return the full detail for one track.
@@ -830,6 +966,40 @@ mod tests {
             .route("/api/status", get(mock_status))
             .route("/api/providers", get(mock_providers))
             .route("/api/playlists", get(mock_playlists))
+            .route(
+                "/api/local-playlists",
+                get(mock_local_playlists).post(mock_create_local_playlist),
+            )
+            .route(
+                "/api/local-playlists/import",
+                post(mock_import_local_playlist),
+            )
+            .route(
+                "/api/local-playlists/{id}",
+                get(mock_local_playlist)
+                    .put(mock_update_local_playlist)
+                    .delete(mock_delete_local_playlist),
+            )
+            .route(
+                "/api/local-playlists/{id}/tracks",
+                post(mock_add_local_playlist_track),
+            )
+            .route(
+                "/api/local-playlists/{id}/tracks/remove",
+                post(mock_remove_local_playlist_track),
+            )
+            .route(
+                "/api/local-playlists/{id}/tracks/reorder",
+                post(mock_reorder_local_playlist_track),
+            )
+            .route(
+                "/api/local-playlists/{id}/play",
+                post(mock_play_local_playlist),
+            )
+            .route(
+                "/api/local-playlists/{id}/opml",
+                get(mock_export_local_playlist),
+            )
             .route("/api/search", get(mock_search))
             .route("/api/queue/remove", post(mock_queue_remove))
             .route("/api/downloads/retry", post(mock_retry))
@@ -880,6 +1050,165 @@ mod tests {
             ..Default::default()
         }])
         .into_response()
+    }
+
+    fn local_playlist(id: &str, name: &str) -> Playlist {
+        Playlist {
+            id: id.to_string(),
+            name: name.to_string(),
+            subtitle: "Local playlist".to_string(),
+            item_count: Some(1),
+            ..Default::default()
+        }
+    }
+
+    fn local_detail(id: &str, name: &str) -> PlaylistDetail {
+        PlaylistDetail {
+            playlist: local_playlist(id, name),
+            tracks: vec![track("v1")],
+        }
+    }
+
+    async fn mock_local_playlists(State(state): State<MockState>) -> Response {
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .push("GET /api/local-playlists".to_string());
+        axum::Json(vec![local_playlist("lp1", "Mix")]).into_response()
+    }
+
+    async fn mock_local_playlist(
+        State(state): State<MockState>,
+        axum::extract::Path(id): axum::extract::Path<String>,
+    ) -> Response {
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .push(format!("GET /api/local-playlists/{id}"));
+        axum::Json(local_detail(&id, "Mix")).into_response()
+    }
+
+    async fn mock_create_local_playlist(
+        State(state): State<MockState>,
+        axum::Json(request): axum::Json<LocalPlaylistNameRequest>,
+    ) -> Response {
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .push(format!("POST /api/local-playlists {}", request.name));
+        (
+            StatusCode::CREATED,
+            axum::Json(local_playlist("lp9", &request.name)),
+        )
+            .into_response()
+    }
+
+    async fn mock_update_local_playlist(
+        State(state): State<MockState>,
+        axum::extract::Path(id): axum::extract::Path<String>,
+        axum::Json(request): axum::Json<LocalPlaylistNameRequest>,
+    ) -> Response {
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .push(format!("PUT /api/local-playlists/{id}"));
+        axum::Json(local_playlist(&id, &request.name)).into_response()
+    }
+
+    async fn mock_delete_local_playlist(
+        State(state): State<MockState>,
+        axum::extract::Path(id): axum::extract::Path<String>,
+    ) -> Response {
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .push(format!("DELETE /api/local-playlists/{id}"));
+        axum::Json(OkResponse { ok: true }).into_response()
+    }
+
+    async fn mock_add_local_playlist_track(
+        State(state): State<MockState>,
+        axum::extract::Path(id): axum::extract::Path<String>,
+        axum::Json(_request): axum::Json<AddLocalPlaylistTrackRequest>,
+    ) -> Response {
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .push(format!("POST /api/local-playlists/{id}/tracks"));
+        axum::Json(local_detail(&id, "Mix")).into_response()
+    }
+
+    async fn mock_remove_local_playlist_track(
+        State(state): State<MockState>,
+        axum::extract::Path(id): axum::extract::Path<String>,
+        axum::Json(request): axum::Json<RemoveLocalPlaylistTrackRequest>,
+    ) -> Response {
+        state.calls.lock().unwrap().push(format!(
+            "POST /api/local-playlists/{id}/tracks/remove {}",
+            request.index
+        ));
+        axum::Json(local_detail(&id, "Mix")).into_response()
+    }
+
+    async fn mock_reorder_local_playlist_track(
+        State(state): State<MockState>,
+        axum::extract::Path(id): axum::extract::Path<String>,
+        axum::Json(request): axum::Json<ReorderLocalPlaylistTrackRequest>,
+    ) -> Response {
+        state.calls.lock().unwrap().push(format!(
+            "POST /api/local-playlists/{id}/tracks/reorder {} {}",
+            request.from, request.to
+        ));
+        axum::Json(local_detail(&id, "Mix")).into_response()
+    }
+
+    async fn mock_play_local_playlist(
+        State(state): State<MockState>,
+        axum::extract::Path(id): axum::extract::Path<String>,
+    ) -> Response {
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .push(format!("POST /api/local-playlists/{id}/play"));
+        axum::Json(status()).into_response()
+    }
+
+    async fn mock_export_local_playlist(
+        State(state): State<MockState>,
+        axum::extract::Path(id): axum::extract::Path<String>,
+    ) -> Response {
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .push(format!("GET /api/local-playlists/{id}/opml"));
+        "<opml version=\"2.0\"><body/></opml>".into_response()
+    }
+
+    async fn mock_import_local_playlist(
+        State(state): State<MockState>,
+        axum::Json(request): axum::Json<OpmlImportRequest>,
+    ) -> Response {
+        state.calls.lock().unwrap().push(format!(
+            "POST /api/local-playlists/import {}",
+            request.opml.len()
+        ));
+        (
+            StatusCode::CREATED,
+            axum::Json(OpmlImportResult {
+                playlist: local_detail("lp8", "Imported"),
+                imported: 1,
+                skipped: vec![],
+            }),
+        )
+            .into_response()
     }
 
     async fn mock_search(
@@ -989,6 +1318,66 @@ mod tests {
         assert!(calls.contains(&"GET /api/providers".to_string()));
         assert!(calls.contains(&"GET /api/playlists?provider=youtube".to_string()));
         assert!(calls.contains(&"GET /api/search?provider=youtube&q=test".to_string()));
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn calls_local_playlist_and_opml_endpoints() {
+        let state = MockState::default();
+        let (base, handle) = mock_router(state.clone()).await;
+        let client = DaemonClient::new(base).unwrap();
+
+        let playlists = client.local_playlists().await.unwrap();
+        assert_eq!(playlists[0].id, "lp1");
+        let detail = client.local_playlist("lp1").await.unwrap();
+        assert_eq!(detail.tracks.len(), 1);
+        let created = client.create_local_playlist("Mix").await.unwrap();
+        assert_eq!(created.id, "lp9");
+        let renamed = client.update_local_playlist("lp1", "New").await.unwrap();
+        assert_eq!(renamed.name, "New");
+        assert!(client.delete_local_playlist("lp1").await.unwrap().ok);
+        let added = client
+            .add_local_playlist_track("lp1", track("v2"))
+            .await
+            .unwrap();
+        assert_eq!(added.playlist.id, "lp1");
+        let removed = client.remove_local_playlist_track("lp1", 2).await.unwrap();
+        assert_eq!(removed.playlist.id, "lp1");
+        let reordered = client
+            .reorder_local_playlist_track("lp1", 0, 1)
+            .await
+            .unwrap();
+        assert_eq!(reordered.playlist.id, "lp1");
+        let played = client.play_local_playlist("lp1").await.unwrap();
+        assert_eq!(played.name, "recvrd");
+        let opml = client.local_playlist_opml("lp1").await.unwrap();
+        assert!(opml.contains("<opml"));
+        let imported = client
+            .import_local_playlist("<opml version=\"2.0\"><body/></opml>")
+            .await
+            .unwrap();
+        assert_eq!(imported.imported, 1);
+        assert_eq!(
+            client.local_playlist_opml_url("lp/1"),
+            format!("{}/api/local-playlists/lp%2F1/opml", client.base_url())
+        );
+
+        let calls = state.calls.lock().unwrap().clone();
+        assert!(calls.contains(&"GET /api/local-playlists".to_string()));
+        assert!(calls.contains(&"GET /api/local-playlists/lp1".to_string()));
+        assert!(calls.contains(&"POST /api/local-playlists Mix".to_string()));
+        assert!(calls.contains(&"PUT /api/local-playlists/lp1".to_string()));
+        assert!(calls.contains(&"DELETE /api/local-playlists/lp1".to_string()));
+        assert!(calls.contains(&"POST /api/local-playlists/lp1/tracks".to_string()));
+        assert!(calls.contains(&"POST /api/local-playlists/lp1/tracks/remove 2".to_string()));
+        assert!(calls.contains(&"POST /api/local-playlists/lp1/tracks/reorder 0 1".to_string()));
+        assert!(calls.contains(&"POST /api/local-playlists/lp1/play".to_string()));
+        assert!(calls.contains(&"GET /api/local-playlists/lp1/opml".to_string()));
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.starts_with("POST /api/local-playlists/import "))
+        );
         handle.abort();
     }
 

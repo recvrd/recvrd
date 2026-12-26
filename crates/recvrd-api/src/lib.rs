@@ -491,6 +491,35 @@ pub struct ReorderLocalPlaylistTrackRequest {
     pub to: usize,
 }
 
+/// Import one OPML 2.0 document as a new local playlist.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OpmlImportRequest {
+    pub opml: String,
+}
+
+/// One OPML track outline that the importer skipped.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OpmlImportSkipped {
+    pub title: String,
+    pub provider: String,
+    pub track_id: String,
+    pub reason: String,
+}
+
+/// The imported local playlist and the entries that were skipped.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OpmlImportResult {
+    pub playlist: PlaylistDetail,
+    pub imported: usize,
+    pub skipped: Vec<OpmlImportSkipped>,
+}
+
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1006,6 +1035,37 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<ReorderLocalPlaylistTrackRequest>(&json).unwrap(),
             reorder
+        );
+
+        let import = OpmlImportRequest {
+            opml: "<opml version=\"2.0\"><body/></opml>".to_string(),
+        };
+        let json = serde_json::to_string(&import).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OpmlImportRequest>(&json).unwrap(),
+            import
+        );
+        let result = OpmlImportResult {
+            playlist: PlaylistDetail {
+                playlist: Playlist {
+                    id: "local".to_string(),
+                    name: "Mix".to_string(),
+                    ..Default::default()
+                },
+                tracks: vec![track()],
+            },
+            imported: 1,
+            skipped: vec![OpmlImportSkipped {
+                title: "Missing".to_string(),
+                provider: "local".to_string(),
+                track_id: "bad".to_string(),
+                reason: "local file is missing".to_string(),
+            }],
+        };
+        let json = serde_json::to_string(&result).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OpmlImportResult>(&json).unwrap(),
+            result
         );
     }
 

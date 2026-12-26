@@ -5,6 +5,7 @@ import LibraryView from './LibraryView.svelte';
 import { AppStore } from '../store.svelte';
 import {
   makeApi,
+  makeLocalPlaylist,
   makePlaylist,
   makePlaylistDetail,
   makeProviderInfo,
@@ -62,6 +63,17 @@ function setupPlaylist() {
   store.view = { kind: 'playlist', provider: 'youtube', id: 'p1', name: playlist.name };
   store.playlist = makePlaylistDetail(playlist, [makeTrack('v1'), makeTrack('v2')]);
   store.playlists = [playlist];
+  return { api, store };
+}
+
+function setupLocalPlaylist(tracks = [makeTrack('v1'), makeTrack('v2')]) {
+  const api = makeApi();
+  const store = new AppStore(api);
+  const playlist = makeLocalPlaylist('lp1', { name: 'Mix', item_count: tracks.length });
+  store.view = { kind: 'local-playlist', id: 'lp1', name: 'Mix' };
+  store.playlist = makePlaylistDetail(playlist, tracks);
+  store.localPlaylists = [playlist];
+  store.providers = [makeProviderInfo()];
   return { api, store };
 }
 
@@ -290,5 +302,93 @@ describe('LibraryView', () => {
 
     expect(api.removePlaylistTracks).toHaveBeenCalledWith('p1', [0]);
     expect(store.playlist?.tracks).toHaveLength(1);
+  });
+
+  it('renders and acts on a local playlist', async () => {
+    const { api, store } = setupLocalPlaylist();
+    const { container } = render(LibraryView, { props: { store } });
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Mix' })).toBeInTheDocument();
+    expect(container.querySelector('.eyebrow')?.textContent).toBe('Local playlist');
+    const exportLink = screen.getByRole('link', { name: 'Export OPML' });
+    expect(exportLink).toHaveAttribute('href', '/api/local-playlists/lp1/opml');
+    expect(exportLink).toHaveAttribute('download');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Play all' }));
+    await tick();
+    expect(api.playLocalPlaylist).toHaveBeenCalledWith('lp1');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add tracks' }));
+    expect(store.searchLocalPlaylistId).toBe('lp1');
+    expect(store.searchMode).toBe('add-to-playlist');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    const input = screen.getByLabelText('Playlist name');
+    await fireEvent.input(input, { target: { value: 'Road trip' } });
+    await fireEvent.submit(input.closest('form')!);
+    await tick();
+    expect(api.updateLocalPlaylist).toHaveBeenCalledWith('lp1', 'Road trip');
+    expect(store.playlist?.playlist.name).toBe('Road trip');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(screen.getByText(/Delete “Road trip”\?/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await tick();
+    expect(api.deleteLocalPlaylist).toHaveBeenCalledWith('lp1');
+  });
+
+  it('moves a track in a local playlist', async () => {
+    const { api, store } = setupLocalPlaylist();
+    const { container } = render(LibraryView, { props: { store } });
+
+    await fireEvent.contextMenu(container.querySelectorAll('.row')[0]);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Move down' }));
+    expect(api.reorderLocalPlaylistTrack).toHaveBeenCalledWith('lp1', 0, 1);
+  });
+
+  it('removes a track from a local playlist after confirmation', async () => {
+    const { api, store } = setupLocalPlaylist();
+    const { container } = render(LibraryView, { props: { store } });
+
+    await fireEvent.contextMenu(container.querySelectorAll('.row')[0]);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Remove from playlist' }));
+    expect(screen.getByText(/Remove “Track v1”/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await tick();
+    expect(api.removeLocalPlaylistTrack).toHaveBeenCalledWith('lp1', 0);
+  });
+
+  it('checks like capability per track in a local playlist', async () => {
+    const youtube = makeTrack('v1');
+    const rss = makeTrack('r1', { provider: 'rss' });
+    const { store } = setupLocalPlaylist([youtube, rss]);
+    store.providers = [
+      makeProviderInfo(),
+      makeProviderInfo({
+        id: 'rss',
+        name: 'RSS',
+        default: false,
+        capabilities: {
+          search: true,
+          library: true,
+          playlists: true,
+          playlist_create: false,
+          playlist_edit: false,
+          track_like: false,
+          downloads: true,
+          covers: false,
+        },
+      }),
+    ];
+    const { container } = render(LibraryView, { props: { store } });
+
+    await fireEvent.contextMenu(container.querySelectorAll('.row')[0]);
+    expect(screen.getByRole('menuitem', { name: 'Like' })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Like' }));
+    await tick();
+    expect(store.playlist?.tracks[0].liked).toBe(true);
+
+    await fireEvent.contextMenu(container.querySelectorAll('.row')[1]);
+    expect(screen.queryByRole('menuitem', { name: 'Like' })).not.toBeInTheDocument();
   });
 });

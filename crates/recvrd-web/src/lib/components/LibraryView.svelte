@@ -16,13 +16,15 @@
   let removingFeed = $state<string | null>(null);
 
   const playlistView = $derived(store.view.kind === 'playlist' ? store.view : null);
-  const tracks = $derived(playlistView ? (store.playlist?.tracks ?? []) : []);
+  const localView = $derived(store.view.kind === 'local-playlist' ? store.view : null);
+  const activeView = $derived(localView ?? playlistView);
+  const tracks = $derived(activeView ? (store.playlist?.tracks ?? []) : []);
   const name = $derived(
-    playlistView
+    activeView
       ? playlistTitle(
-          playlistView.id,
+          activeView.id,
           store.playlist?.playlist.name,
-          playlistView.name,
+          activeView.name,
         )
       : 'Playlist',
   );
@@ -50,7 +52,7 @@
   }
 
   async function rename(): Promise<void> {
-    if (!playlistView || !store.renamePlaylistId) return;
+    if (!activeView || !store.renamePlaylistId) return;
     const value = store.renamePlaylistName.trim();
     if (!value) return;
     if (await store.renamePlaylist(store.renamePlaylistId, value)) {
@@ -59,8 +61,8 @@
   }
 
   async function removePlaylist(): Promise<void> {
-    if (!playlistView) return;
-    if (await store.deletePlaylist(playlistView.id)) {
+    if (!activeView) return;
+    if (await store.deletePlaylist(activeView.id)) {
       confirmDelete = false;
     }
   }
@@ -71,17 +73,24 @@
   }
 
   async function confirmRemoval(): Promise<void> {
-    if (!playlistView || !removal) return;
-    if (await store.removePlaylistTrack(playlistView.id, removal.index)) {
+    if (!activeView || !removal) return;
+    const removed = localView
+      ? await store.removeLocalPlaylistTrack(localView.id, removal.index)
+      : await store.removePlaylistTrack(activeView.id, removal.index);
+    if (removed) {
       removal = null;
     }
   }
 
   function move(index: number, delta: number): void {
-    if (!playlistView) return;
+    if (!activeView) return;
     const target = index + delta;
     if (target < 0 || target >= tracks.length) return;
-    void store.movePlaylistTrack(playlistView.id, index, target);
+    if (localView) {
+      void store.reorderLocalPlaylistTrack(localView.id, index, target);
+    } else if (playlistView) {
+      void store.movePlaylistTrack(playlistView.id, index, target);
+    }
   }
 
   async function addFeed(): Promise<void> {
@@ -260,13 +269,13 @@
       </div>
     {/if}
   </section>
-{:else if playlistView}
+{:else if activeView}
   <section class="playlist-view" aria-label={`Playlist ${name}`}>
     <header class="playlist-header">
       <div class="art large" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</div>
       <div class="heading">
-        <p class="eyebrow">Playlist</p>
-        {#if store.renamePlaylistOpen && store.renamePlaylistId === playlistView.id}
+        <p class="eyebrow">{localView ? 'Local playlist' : 'Playlist'}</p>
+        {#if store.renamePlaylistOpen && store.renamePlaylistId === activeView.id}
           <form
             class="inline-form"
             onsubmit={(event) => {
@@ -302,25 +311,48 @@
           <button class="danger" onclick={removePlaylist}>Delete</button>
           <button onclick={() => (confirmDelete = false)}>Cancel</button>
         {:else if store.playlist}
-          {#each store.playlist.playlist.links ?? [] as link (`${link.provider}:${link.id}`)}
+          {#if !localView}
+            {#each store.playlist.playlist.links ?? [] as link (`${link.provider}:${link.id}`)}
+              <button
+                onclick={() =>
+                  store.openPlaylist(link.id, link.name, link.provider)}
+              >
+                Also in {store.providerLabel(link.provider)}
+              </button>
+            {/each}
+          {/if}
+          {#if localView}
             <button
-              onclick={() =>
-                store.openPlaylist(link.id, link.name, link.provider)}
+              class="accent"
+              disabled={store.playlist.tracks.length === 0}
+              onclick={() => store.playLocalPlaylist(localView.id)}
             >
-              Also in {store.providerLabel(link.provider)}
+              Play all
             </button>
-          {/each}
-          <button
-            class="accent"
-            disabled={store.playlist.tracks.length === 0}
-            onclick={() => store.playPlaylist(playlistView.id, playlistView.provider)}
-          >
-            Play all
-          </button>
+          {:else if playlistView}
+            <button
+              class="accent"
+              disabled={store.playlist.tracks.length === 0}
+              onclick={() => store.playPlaylist(playlistView.id, playlistView.provider)}
+            >
+              Play all
+            </button>
+          {/if}
           <button disabled={!store.selectedTrack} onclick={() => store.queueSelected()}>
             Queue selected
           </button>
-          {#if store.canEditPlaylist}
+          {#if localView}
+            <button onclick={() => store.openSearchForLocalPlaylist(localView.id)}>Add tracks</button>
+            <button onclick={() => store.openRenamePlaylist()}>Rename</button>
+            <a
+              class="export-link"
+              href={store.localPlaylistOpmlUrl(localView.id)}
+              download
+            >
+              Export OPML
+            </a>
+            <button class="danger" onclick={() => (confirmDelete = true)}>Delete</button>
+          {:else if store.canEditPlaylist && playlistView}
             <button onclick={() => store.openSearchForPlaylist(playlistView.id)}>Add tracks</button>
             <button onclick={() => store.openRenamePlaylist()}>Rename</button>
             <button class="danger" onclick={() => (confirmDelete = true)}>Delete</button>
@@ -349,12 +381,17 @@
           <p>This playlist did not load.</p>
           {#if store.error}<p class="muted">{store.error}</p>{/if}
           <button
-            onclick={() =>
-              store.openPlaylist(
-                playlistView.id,
-                playlistView.name,
-                playlistView.provider,
-              )}
+            onclick={() => {
+              if (localView) {
+                void store.openLocalPlaylist(localView.id, localView.name);
+              } else if (playlistView) {
+                void store.openPlaylist(
+                  playlistView.id,
+                  playlistView.name,
+                  playlistView.provider,
+                );
+              }
+            }}
           >
             Try again
           </button>
@@ -371,12 +408,16 @@
           onqueuenext={(track) => store.queueNextTrack(track)}
           ongeekstats={(track) => store.openGeekStats(track)}
           onretry={(track) => store.retryDownload(track)}
-          onlike={store.canLikeTracks
-            ? (track) => store.setTrackLike(track, track.liked !== true)
+          onlike={(track) => store.setTrackLike(track, track.liked !== true)}
+          canlike={(track) =>
+            localView ? store.canLikeTrack(track) : store.canLikeTracks}
+          onremove={localView || store.canEditPlaylist ? requestRemove : undefined}
+          onmoveup={localView || store.canEditPlaylist
+            ? (index) => move(index, -1)
             : undefined}
-          onremove={store.canEditPlaylist ? requestRemove : undefined}
-          onmoveup={store.canEditPlaylist ? (index) => move(index, -1) : undefined}
-          onmovedown={store.canEditPlaylist ? (index) => move(index, 1) : undefined}
+          onmovedown={localView || store.canEditPlaylist
+            ? (index) => move(index, 1)
+            : undefined}
           offline={store.offline}
           onunavailable={() => store.openOfflineHelp()}
           emptyMessage="This playlist has no tracks."
@@ -620,9 +661,23 @@
   }
 
   .actions button,
-  .header-actions button {
+  .header-actions button,
+  .header-actions .export-link {
     padding: 0.18rem 0.55rem;
     font-size: 0.74rem;
+  }
+
+  .header-actions .export-link {
+    border: 1px dashed var(--border);
+    border-radius: 4px;
+    color: var(--fg);
+    text-decoration: none;
+  }
+
+  .header-actions .export-link:hover {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--bg-raised) 80%, transparent);
+    color: var(--accent);
   }
 
   .accent {

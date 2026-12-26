@@ -31,11 +31,17 @@
         ? 'Queue'
         : store.view.kind === 'history'
           ? 'Recently played'
-          : playlistTitle(
-              store.view.id,
-              store.playlist?.playlist.name,
-              store.view.name,
-            ),
+          : store.view.kind === 'local-playlist'
+            ? playlistTitle(
+                store.view.id,
+                store.playlist?.playlist.name,
+                store.view.name,
+              )
+            : playlistTitle(
+                store.view.id,
+                store.playlist?.playlist.name,
+                store.view.name,
+              ),
   );
 
   const auth = $derived(store.activeProviderInfo?.auth ?? store.status?.auth ?? null);
