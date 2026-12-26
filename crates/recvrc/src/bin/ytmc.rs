@@ -1,4 +1,4 @@
-//! Deprecated alias for the `recvc` binary.
+//! Deprecated alias for the `recvrc` binary.
 
 use std::{
     path::{Path, PathBuf},
@@ -11,7 +11,7 @@ fn sibling_binary(current: &Path, name: &str) -> PathBuf {
 }
 
 fn main() -> ExitCode {
-    eprintln!("ytmc is deprecated; use recvc.");
+    eprintln!("ytmc is deprecated; use recvrc.");
     let current = match std::env::current_exe() {
         Ok(path) => path,
         Err(error) => {
@@ -19,7 +19,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let target = sibling_binary(&current, "recvc");
+    let target = sibling_binary(&current, "recvrc");
     match Command::new(&target)
         .args(std::env::args_os().skip(1))
         .status()
@@ -44,10 +44,10 @@ mod tests {
 
     #[test]
     fn targets_the_sibling_binary() {
-        let target = sibling_binary(Path::new("/tmp/bin/ytmc"), "recvc");
+        let target = sibling_binary(Path::new("/tmp/bin/ytmc"), "recvrc");
         assert_eq!(
             target,
-            PathBuf::from(format!("/tmp/bin/recvc{}", std::env::consts::EXE_SUFFIX))
+            PathBuf::from(format!("/tmp/bin/recvrc{}", std::env::consts::EXE_SUFFIX))
         );
     }
 }

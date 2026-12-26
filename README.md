@@ -25,7 +25,7 @@ offline switch serves cached content without provider calls. Clients are thin:
 
 - **Web UI** — library, search, queue, now playing, cover art, vim-style keys
   and playlist editing.
-- **Terminal client** — `recvc`, with library, search, queue, now playing,
+- **Terminal client** — `recvrc`, with library, search, queue, now playing,
   cover art, vim keys and mouse actions.
 - **MCP** — a stdio proxy exposing search/playback tools to assistants.
 - **MPRIS** — desktop media controls with cover art (`playerctl`, shell media
@@ -45,7 +45,7 @@ UI, terminal client and MCP proxy are clients.
 | Full REST + SSE API | ✅ |
 | Playlist create, rename, delete and track edits | ✅ |
 | Web UI (library, search, queue, now playing, vim keys) | ✅ |
-| Terminal client (`recvc`, mouse and vim keys) | ✅ |
+| Terminal client (`recvrc`, mouse and vim keys) | ✅ |
 | systemd unit, Nix package/module | ✅ |
 | MCP proxy (36 tools) | ✅ |
 | Offline mode with cached content | ✅ |
@@ -94,9 +94,9 @@ development, use `just web` and the Vite proxy.
 Run the terminal client in another shell:
 
 ```sh
-cargo run -p recvc
+cargo run -p recvrc
 # or
-nix run .#recvc
+nix run .#recvrc
 ```
 
 The client uses the running daemon. See [docs/tui.md](docs/tui.md).
@@ -149,7 +149,7 @@ defaults. CLI flags and environment variables override the config file:
 | `--port` | `RECVRD_PORT` |
 | `--headers` | `RECVRD_HEADERS` |
 | `--config` | `RECVRD_CONFIG` |
-| `--url` (`mcp` and `recvc`) | `RECVRD_URL` |
+| `--url` (`mcp` and `recvrc`) | `RECVRD_URL` |
 
 `config.toml` parse errors, invalid values and malformed headers are reported
 with the file path; they are never silently replaced with defaults.
@@ -234,7 +234,7 @@ just test
 - [docs/deployment.md](docs/deployment.md) — systemd user service and environment
 - [docs/decisions](docs/decisions/) — architecture decision records
 - [0004 — upstream strategy](docs/decisions/0004-upstream-strategy.md) — fork-first with selective upstreaming
-- [0005 — terminal client](docs/decisions/0005-tui-client.md) — `recvc` is a daemon client
+- [0005 — terminal client](docs/decisions/0005-tui-client.md) — the terminal client is a daemon client
 - [0006 — playback modes](docs/decisions/0006-playback-modes.md) — per-provider download, stream or stream-then-download
 
 ### Workspace layout
@@ -244,7 +244,7 @@ just test
 - `crates/recvrd-api` — shared DTOs and generated TypeScript bindings
 - `crates/recvrd-web` — Svelte 5 web UI (embedded in the daemon)
 - `crates/recvrd-client` — shared HTTP/SSE client for the daemon
-- `crates/recvc` — terminal client (`recvc`)
+- `crates/recvrc` — terminal client (`recvrc`)
 - `crates/ytpapi2` — YouTube Music API client
 - `crates/provider-youtube` — YouTube Music provider: API client, cover fetcher and downloads
 - `crates/provider-rss` — RSS provider: feed parser, store, fetcher and downloader
@@ -351,14 +351,15 @@ To migrate:
 2. Copy downloaded files to `$XDG_CACHE_HOME/recvrd/downloads/`.
 3. Start the daemon and select a playlist in the web UI.
 
-The `recvc` client uses the daemon, so it does not need migration.
+The `recvrc` client uses the daemon, so it does not need migration.
 
 ## Terminal client
 
-`recvc` is a thin terminal client for the daemon. It shows the same
+`recvrc` is a thin terminal client for the daemon. It shows the same
 queue and playback state as the web UI. It supports vim keys, mouse actions,
 cover art and playlist edits. See [docs/tui.md](docs/tui.md) for keys, mouse
-actions and limits.
+actions and limits. The `recvc` and `ytmc` binaries are deprecated aliases for
+one release.
 
 ## License and attribution
 

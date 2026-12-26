@@ -30,10 +30,13 @@ use crate::app::App;
 use crate::event::{Command, DaemonEvent};
 
 /// Old environment names and their new names.
-const LEGACY_ENV: [(&str, &str); 3] = [
-    ("RECVRD_URL", "YTERMUSICD_URL"),
-    ("RECVC_COVER_MODE", "YTMC_COVER_MODE"),
-    ("RECVC_DEBUG", "YTMC_DEBUG"),
+const LEGACY_ENV: [(&str, &[&str]); 3] = [
+    ("RECVRD_URL", &["YTERMUSICD_URL"]),
+    (
+        "RECVRC_COVER_MODE",
+        &["RECVC_COVER_MODE", "YTMC_COVER_MODE"],
+    ),
+    ("RECVRC_DEBUG", &["RECVC_DEBUG", "YTMC_DEBUG"]),
 ];
 
 /// Return the new environment values that come from an old name.
@@ -42,11 +45,15 @@ where
     F: FnMut(&str) -> Option<std::ffi::OsString>,
 {
     let mut updates = Vec::new();
-    for (new, old) in LEGACY_ENV {
-        if get(new).is_none()
-            && let Some(value) = get(old)
-        {
-            updates.push((new, value));
+    for (new, old_names) in LEGACY_ENV {
+        if get(new).is_some() {
+            continue;
+        }
+        for old in old_names {
+            if let Some(value) = get(old) {
+                updates.push((new, value));
+                break;
+            }
         }
     }
     updates
@@ -63,7 +70,7 @@ fn apply_legacy_env() {
 /// Command-line options.
 #[derive(Debug, Parser)]
 #[command(
-    name = "recvc",
+    name = "recvrc",
     version,
     about = "Terminal client for the recvrd daemon"
 )]
@@ -73,13 +80,13 @@ struct Cli {
     url: String,
     /// Cover art rendering: `auto` uses a terminal graphics protocol
     /// when one is detected, `halfblocks` always uses half-block cells.
-    #[arg(long, env = "RECVC_COVER_MODE", default_value = "auto")]
+    #[arg(long, env = "RECVRC_COVER_MODE", default_value = "auto")]
     cover_mode: CoverMode,
     /// Include the endpoint and the raw daemon response (truncated)
     /// in invalid-response errors, instead of only the serde error.
     /// Useful when the daemon and client disagree about a response
-    /// shape. Also settable with `RECVC_DEBUG=true`.
-    #[arg(long, env = "RECVC_DEBUG")]
+    /// shape. Also settable with `RECVRC_DEBUG=true`.
+    #[arg(long, env = "RECVRC_DEBUG")]
     debug: bool,
 }
 
@@ -103,7 +110,7 @@ async fn run_main() {
     let cli = Cli::parse();
     if let Err(error) = run(cli).await {
         restore_terminal();
-        eprintln!("recvc: {error}");
+        eprintln!("recvrc: {error}");
         std::process::exit(1);
     }
 }
@@ -227,29 +234,29 @@ mod tests {
 
     #[test]
     fn parses_the_default_url() {
-        let cli = Cli::try_parse_from(["recvc"]).unwrap();
+        let cli = Cli::try_parse_from(["recvrc"]).unwrap();
         assert_eq!(cli.url, recvrd_client::DEFAULT_URL);
     }
 
     #[test]
     fn parses_a_url() {
-        let cli = Cli::try_parse_from(["recvc", "--url", "http://localhost:9000"]).unwrap();
+        let cli = Cli::try_parse_from(["recvrc", "--url", "http://localhost:9000"]).unwrap();
         assert_eq!(cli.url, "http://localhost:9000");
     }
 
     #[test]
     fn parses_cover_mode() {
-        let cli = Cli::try_parse_from(["recvc", "--cover-mode", "halfblocks"]).unwrap();
+        let cli = Cli::try_parse_from(["recvrc", "--cover-mode", "halfblocks"]).unwrap();
         assert_eq!(cli.cover_mode, CoverMode::Halfblocks);
-        let cli = Cli::try_parse_from(["recvc"]).unwrap();
+        let cli = Cli::try_parse_from(["recvrc"]).unwrap();
         assert_eq!(cli.cover_mode, CoverMode::Auto);
     }
 
     #[test]
     fn parses_the_debug_flag() {
-        let cli = Cli::try_parse_from(["recvc"]).unwrap();
+        let cli = Cli::try_parse_from(["recvrc"]).unwrap();
         assert!(!cli.debug);
-        let cli = Cli::try_parse_from(["recvc", "--debug"]).unwrap();
+        let cli = Cli::try_parse_from(["recvrc", "--debug"]).unwrap();
         assert!(cli.debug);
     }
 
@@ -260,6 +267,25 @@ mod tests {
             _ => None,
         });
         assert_eq!(updates, vec![("RECVRD_URL", "http://old".into())]);
+    }
+
+    #[test]
+    fn legacy_client_environment_prefers_recvc_to_ytmc() {
+        let updates = legacy_env_updates(|name| match name {
+            "RECVC_COVER_MODE" => Some("halfblocks".into()),
+            "YTMC_COVER_MODE" => Some("auto".into()),
+            _ => None,
+        });
+        assert_eq!(updates, vec![("RECVRC_COVER_MODE", "halfblocks".into())]);
+    }
+
+    #[test]
+    fn legacy_client_environment_falls_back_to_ytmc() {
+        let updates = legacy_env_updates(|name| match name {
+            "YTMC_DEBUG" => Some("true".into()),
+            _ => None,
+        });
+        assert_eq!(updates, vec![("RECVRC_DEBUG", "true".into())]);
     }
 
     #[test]

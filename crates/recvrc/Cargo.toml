@@ -1,13 +1,17 @@
 [package]
-name = "recvc"
+name = "recvrc"
 version = "0.8.2"
 edition = "2024"
 license = "Apache-2.0"
 description = "Terminal client for the recvrd daemon"
 
 [[bin]]
-name = "recvc"
+name = "recvrc"
 path = "src/main.rs"
+
+[[bin]]
+name = "recvc"
+path = "src/bin/recvc.rs"
 
 [[bin]]
 name = "ytmc"

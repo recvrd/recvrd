@@ -32,7 +32,7 @@ individual client.
 | `recvrd-api` | Current (#11) | Shared DTOs, event types and generated TypeScript |
 | `crates/recvrd-web` | Current (#14–#17) | Svelte 5 web UI (embedded at build time) |
 | `crates/recvrd-client` | Current | HTTP and SSE client shared by the terminal client and MCP |
-| `crates/recvc` | Current | Terminal client (`recvc`) |
+| `crates/recvrc` | Current | Terminal client (`recvrc`) |
 | `crates/ytpapi2` | Current | YouTube Music API client |
 | `crates/provider-youtube` | Current | YouTube Music provider: API client, cover fetcher, downloads |
 | `crates/provider-rss` | Current | RSS provider: feed parser, store, fetcher, downloader |
@@ -232,7 +232,7 @@ the web UI and MCP proxy.
 
 ## Terminal client
 
-`recvc` is a thin client of the daemon. It uses `recvrd-api` DTOs
+`recvrc` is a thin client of the daemon. It uses `recvrd-api` DTOs
 and `recvrd-client` for REST and SSE. It does not read cookies, the database
 or the player. The daemon owns all state.
 

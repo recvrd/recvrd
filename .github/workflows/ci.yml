@@ -123,7 +123,7 @@ jobs:
         run: nix flake check
 
       - name: Build Nix packages
-        run: nix build .#recvrd .#recvc
+        run: nix build .#recvrd .#recvrc
 
   docker:
     name: Docker image

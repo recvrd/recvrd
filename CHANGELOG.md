@@ -12,6 +12,12 @@
   only. It never enters the download cache, and it does not play in
   offline mode. The provider uses the unofficial TIDAL v1 API.
 
+### Changed
+
+- Rename the terminal client from `recvc` to `recvrc`. The `recvc` and `ytmc`
+  binaries and the `RECVC_*` and `YTMC_*` variables remain aliases for one
+  release.
+
 ## 0.8.2 — 2026-12-12
 
 ### Added

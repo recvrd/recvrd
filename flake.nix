@@ -88,15 +88,15 @@
           };
         };
 
-      recvcFor =
+      recvrcFor =
         system:
         let
           pkgs = import nixpkgs { inherit system; };
           inherit (pkgs) lib;
         in
         pkgs.rustPlatform.buildRustPackage {
-          pname = "recvc";
-          version = (builtins.fromTOML (builtins.readFile ./crates/recvc/Cargo.toml)).package.version;
+          pname = "recvrc";
+          version = (builtins.fromTOML (builtins.readFile ./crates/recvrc/Cargo.toml)).package.version;
           src = self;
 
           cargoLock = {
@@ -106,13 +106,13 @@
             };
           };
 
-          cargoBuildFlags = [ "--package" "recvc" ];
+          cargoBuildFlags = [ "--package" "recvrc" ];
           doCheck = false;
 
           meta = {
             description = "Terminal client for the recvrd daemon";
             license = lib.licenses.asl20;
-            mainProgram = "recvc";
+            mainProgram = "recvrc";
           };
         };
 
@@ -255,7 +255,7 @@
           config = lib.mkIf cfg.enable {
             home.packages = [
               cfg.package
-              self.packages.${pkgs.stdenv.hostPlatform.system}.recvc
+              self.packages.${pkgs.stdenv.hostPlatform.system}.recvrc
             ];
             home.sessionVariables.RECVRD_URL =
               "http://${if cfg.bind == "0.0.0.0" then "127.0.0.1" else cfg.bind}:${toString cfg.port}";
@@ -286,9 +286,10 @@
       packages = forAllSystems (system: {
         default = recvrdFor system;
         recvrd = recvrdFor system;
-        recvc = recvcFor system;
+        recvrc = recvrcFor system;
+        recvc = recvrcFor system;
         ytermusicd = recvrdFor system;
-        ytmc = recvcFor system;
+        ytmc = recvrcFor system;
       });
 
       apps = forAllSystems (system: {
@@ -300,9 +301,13 @@
           type = "app";
           program = "${self.packages.${system}.recvrd}/bin/recvrd";
         };
+        recvrc = {
+          type = "app";
+          program = "${self.packages.${system}.recvrc}/bin/recvrc";
+        };
         recvc = {
           type = "app";
-          program = "${self.packages.${system}.recvc}/bin/recvc";
+          program = "${self.packages.${system}.recvrc}/bin/recvc";
         };
         ytermusicd = {
           type = "app";
@@ -310,7 +315,7 @@
         };
         ytmc = {
           type = "app";
-          program = "${self.packages.${system}.recvc}/bin/ytmc";
+          program = "${self.packages.${system}.recvrc}/bin/ytmc";
         };
       });
 
@@ -333,6 +338,9 @@
               clippy
               curl
               ffmpeg
+              # The shellHook below asks git for the repository's common
+              # directory; the shell does not assume git from the host.
+              git
               just
               nodejs_22
               rustc
@@ -361,6 +369,18 @@
                 ''
               }
               export RUST_BACKTRACE=1
+
+              # One Cargo target directory per repository, shared by every
+              # linked worktree: <main checkout>/.git/cargo-target. A new
+              # worktree then reuses the dependencies that are already built
+              # instead of compiling all of them again, while separate
+              # repositories keep separate directories and never wait on each
+              # other's lock. Left alone when the caller chose a directory,
+              # and skipped outside a git checkout.
+              if [ -z "''${CARGO_TARGET_DIR:-}" ] && common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+                CARGO_TARGET_DIR="$common/cargo-target"
+                export CARGO_TARGET_DIR
+              fi
             '';
           };
         }

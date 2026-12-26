@@ -54,7 +54,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY --from=web /app/dist ./crates/recvrd-web/dist
-RUN cargo build --locked --release -p recvrd -p recvc
+RUN cargo build --locked --release -p recvrd -p recvrc
 
 # Stage 5: run the daemon in a development container.
 # This stage adds Node, yt-dlp, and ffmpeg to build the web UI and download tracks.
@@ -114,6 +114,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=ytdlp /usr/local/bin/yt-dlp /usr/local/bin/yt-dlp
 COPY --from=pipewire-config /usr/share/pipewire/client.conf /usr/share/pipewire/client.conf
 COPY --from=build /app/target/release/recvrd /usr/local/bin/recvrd
+COPY --from=build /app/target/release/recvrc /usr/local/bin/recvrc
 COPY --from=build /app/target/release/ytermusicd /usr/local/bin/ytermusicd
 COPY --from=build /app/target/release/recvc /usr/local/bin/recvc
 COPY --from=build /app/target/release/ytmc /usr/local/bin/ytmc

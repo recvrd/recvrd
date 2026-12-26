@@ -52,8 +52,8 @@ The release version is `0.8.2`. The tag is `v0.8.2`.
    and confirm providers work again without a restart. Restart once more
    while offline and confirm the daemon makes no network provider calls at
    startup.
-9. Check that the old `ytermusicd` and `ytmc` names still work, and that
-   `recvrd --version` and `recvc --version` report `0.8.2`.
+9. Check that the old `ytermusicd`, `recvc` and `ytmc` names still work, and
+   that `recvrd --version` and `recvrc --version` report `0.8.2`.
 10. Check the MCP proxy:
 
     ```sh
@@ -92,14 +92,14 @@ Create a GitHub release from the tag. The release workflow builds:
 - `recvrd-v0.8.2-x86_64-pc-windows-msvc.zip`
 - a SHA-256 file for each archive
 
-Each archive contains the `recvrd` daemon, the `recvc` terminal client and the
-`ytermusicd` and `ytmc` compatibility aliases.
+Each archive contains the `recvrd` daemon, the `recvrc` terminal client and the
+`recvc`, `ytermusicd` and `ytmc` compatibility aliases.
 
 ## After the tag
 
 1. Download one archive and run `sha256sum -c` or `shasum -a 256 -c`.
 2. Extract the archive and run `recvrd --version` and
-   `recvc --version`.
+   `recvrc --version`.
 3. Run `recvrd serve` and open the web UI.
 4. Check that the archive contains the embedded web UI:
    `curl http://127.0.0.1:8080/ | grep 'id="app"'`.
