@@ -48,16 +48,16 @@ your-mcp-client --server "recvrd mcp"
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `list_providers` | none | Providers with capabilities, auth state and playback mode |
-| `set_playback_mode` | `provider`, `mode` | Updated provider |
+| `set_playback_mode` | `provider` (default `youtube`), `mode` | Updated provider |
 | `set_offline` | `enabled` | Updated status with offline mode |
 | `search` | `query`, `provider` (default `youtube`) | Tracks and channels (playlists) |
 | `list_playlists` | `provider` (default `youtube`) | Library playlists |
 | `get_playlist` | `playlist_id`, `provider` (default `youtube`) | Playlist or channel detail and tracks |
-| `get_track` | `provider`, `track_id` | Track detail with the full description |
+| `get_track` | `provider` (default `youtube`), `track_id` | Track detail with the full description |
 | `create_playlist` | `title`, `description`, `privacy` | New playlist |
 | `rename_playlist` | `playlist_id`, `title` | Updated playlist |
 | `delete_playlist` | `playlist_id` | `{ok: true}` |
-| `add_playlist_tracks` | `playlist_id`, `provider`, `track_ids` | Updated track list |
+| `add_playlist_tracks` | `playlist_id`, `provider` (default `youtube`), `track_ids` | Updated track list |
 | `remove_playlist_tracks` | `playlist_id`, `indices` | Updated track list |
 | `move_playlist_track` | `playlist_id`, `from`, `to` | Updated track list |
 | `play_playlist` | `playlist_id`, `provider` (default `youtube`) | Updated status |
@@ -76,8 +76,8 @@ your-mcp-client --server "recvrd mcp"
 | `queue_reorder` | `from`, `to` | Updated queue |
 | `queue_play_next` | `index` | Updated queue |
 | `queue_clear` | none | Updated queue |
-| `retry_download` | `provider`, `track_id` | `{ok: true}` |
-| `download_status` | `provider`, `track_id` (optional) | Download summary and queue tracks |
+| `retry_download` | `provider` (default `youtube`), `track_id` | `{ok: true}` |
+| `download_status` | `provider` (optional), `track_id` (optional) | Download summary and queue tracks, filtered when `provider` or `track_id` is set |
 | `rss_list_feeds` | none | RSS feeds the daemon follows |
 | `rss_add_feed` | `url` | Added feed with episode count |
 | `rss_remove_feed` | `feed_id` | `{ok: true}` |
@@ -122,8 +122,9 @@ error data as `{"code": "<daemon code>"}`.
 
 - A bad request or an unknown playlist or video ID returns an
   invalid-parameter error. The daemon message stays in the error message.
-- An expired session returns an invalid-parameter error with code
-  `auth_expired`. Refresh `headers.txt` and restart the daemon.
+- An expired provider session returns an invalid-parameter error with code
+  `auth_expired`. Refresh `headers.txt` and restart the daemon for YouTube
+  Music, or log in to TIDAL again.
 - A request that needs a provider or an uncached track while offline returns
   an invalid-parameter error with code `offline_unavailable`.
 - An upstream failure returns an internal error. The daemon message and the

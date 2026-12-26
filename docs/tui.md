@@ -133,8 +133,9 @@ when the new name is absent.
 `RECVRD_URL`. The client reconnects with backoff. This is different from
 `offline mode`, which is a manual switch and keeps the daemon connected.
 
-**The banner shows `Auth`.** Refresh `headers.txt` and restart the daemon. See
-[Authentication](../README.md#authentication).
+**The banner shows `Auth`.** The active provider reports an auth problem.
+Refresh `headers.txt` and restart the daemon for YouTube Music, or log in to
+TIDAL from the web UI. See [Authentication](../README.md#authentication).
 
 **The mouse does not work.** Check the terminal or multiplexer mouse mode. Use
 the keys.
