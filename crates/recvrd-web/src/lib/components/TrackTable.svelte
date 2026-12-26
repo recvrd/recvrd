@@ -12,6 +12,7 @@
     downloadStatus,
     onselect,
     onplay,
+    onplayformat,
     onqueue,
     onqueuenext,
     ongeekstats,
@@ -31,6 +32,7 @@
     downloadStatus: (track: Track) => DownloadStatus;
     onselect: (index: number) => void;
     onplay: (track: Track) => void;
+    onplayformat?: (track: Track, formatId: string) => void;
     onqueue: (track: Track) => void;
     onqueuenext: (track: Track) => void;
     ongeekstats: (track: Track) => void;
@@ -83,8 +85,19 @@
 
   function buildMenu(): MenuItem[] {
     if (!menu) return [];
-    const items: MenuItem[] = [
-      { label: 'Play now', action: () => onplay(menu!.track) },
+    const items: MenuItem[] = [];
+    const formats = menu.track.formats ?? [];
+    if (onplayformat && formats.length > 1) {
+      for (const format of formats) {
+        items.push({
+          label: `Play ${format.label}`,
+          action: () => onplayformat(menu!.track, format.id),
+        });
+      }
+    } else {
+      items.push({ label: 'Play now', action: () => onplay(menu!.track) });
+    }
+    items.push(
       { label: 'Queue next', action: () => onqueuenext(menu!.track) },
       { label: 'Queue last', action: () => onqueue(menu!.track) },
       { label: 'Geek stats', action: () => ongeekstats(menu!.track) },
@@ -93,7 +106,7 @@
         disabled: downloadStatus(menu.track).state !== 'failed',
         action: () => onretry(menu!.track),
       },
-    ];
+    );
     if (onlike && (!canlike || canlike(menu.track))) {
       items.push({
         label: menu.track.liked === true ? 'Unlike' : 'Like',
@@ -207,6 +220,19 @@
             {track.title}
             {#if track.liked === true}
               <span class="liked" role="img" aria-label="Liked" title="Liked">♥</span>
+            {/if}
+            {#if (track.formats?.length ?? 0) > 1}
+              <button
+                class="format-badge"
+                title="Choose media format"
+                aria-label={`Choose format for ${track.title}`}
+                onclick={(event) => {
+                  event.stopPropagation();
+                  openMenuAtButton(event, index, track);
+                }}
+              >
+                {track.formats?.length} formats
+              </button>
             {/if}
             {#if unavailable}
               <button
@@ -355,6 +381,18 @@
     margin-left: 0.4rem;
     color: var(--accent);
     font-weight: 400;
+  }
+
+  .format-badge {
+    margin-left: 0.4rem;
+    padding: 0 0.35rem;
+    border: 1px solid var(--accent-2);
+    border-radius: 3px;
+    background: transparent;
+    color: var(--accent-2);
+    font-size: 0.62rem;
+    line-height: 1.3;
+    vertical-align: middle;
   }
 
   .cover {

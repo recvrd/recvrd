@@ -593,7 +593,9 @@ impl<S: AudioSink> PlaybackService<S> {
         if !key.validate() {
             return false;
         }
-        let Some(path) = key.existing_audio_file(&self.cache_dir.join("downloads")) else {
+        let Some(path) = key
+            .existing_file_for_source(&self.cache_dir.join("downloads"), track.source.as_deref())
+        else {
             return false;
         };
         std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > 0)
@@ -1489,9 +1491,10 @@ impl<S: AudioSink> PlaybackService<S> {
         // TIDAL audio streams only. A cache file never plays for
         // it, even when a file exists on disk.
         if track.provider != ProviderId::Tidal
-            && let Some(path) = track
-                .key()
-                .existing_audio_file(&self.cache_dir.join("downloads"))
+            && let Some(path) = track.key().existing_file_for_source(
+                &self.cache_dir.join("downloads"),
+                track.source.as_deref(),
+            )
         {
             return self.start_file(track, path);
         }
@@ -1842,6 +1845,7 @@ mod tests {
                 seekable: true,
                 kind: common_structs::MediaKind::Audio,
             })),
+            formats: Vec::new(),
             metadata: None,
             liked: None,
         };
@@ -1873,6 +1877,7 @@ mod tests {
                 seekable: true,
                 kind: common_structs::MediaKind::Audio,
             })),
+            formats: Vec::new(),
             metadata: None,
             liked: None,
         };
@@ -3324,6 +3329,7 @@ mod tests {
                 seekable: true,
                 kind: common_structs::MediaKind::Audio,
             })),
+            formats: Vec::new(),
             metadata: None,
             liked: None,
         }
@@ -3388,6 +3394,7 @@ mod tests {
             album: "Album".to_string(),
             duration: "3:00".to_string(),
             source: None,
+            formats: Vec::new(),
             metadata: None,
             liked: None,
         }
@@ -3557,6 +3564,7 @@ mod tests {
                 seekable: true,
                 kind: common_structs::MediaKind::Audio,
             })),
+            formats: Vec::new(),
             metadata: Some(Box::new(common_structs::TrackMetadata {
                 feed_url: Some("https://example.com/feed.xml".to_string()),
                 ..Default::default()

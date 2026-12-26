@@ -21,6 +21,7 @@
   import Sidebar from './lib/components/Sidebar.svelte';
   import TidalLoginBanner from './lib/components/TidalLoginBanner.svelte';
   import ToastHost from './lib/components/ToastHost.svelte';
+  import VideoPlayer from './lib/components/VideoPlayer.svelte';
 
   let { store = appStore }: { store?: AppStore } = $props();
 
@@ -85,7 +86,11 @@
     const onKeydown = (event: KeyboardEvent) => {
       keymap.handle(event, {
         overlayOpen:
-          store.searchOpen || store.helpOpen || store.fullPlayerOpen || store.pickerOpen,
+          store.searchOpen ||
+          store.helpOpen ||
+          store.fullPlayerOpen ||
+          store.pickerOpen ||
+          store.videoOpen,
       });
     };
     window.addEventListener('keydown', onKeydown);
@@ -217,6 +222,7 @@
 
   <NowPlaying {store} />
   <FullPlayer {store} />
+  <VideoPlayer {store} />
   <GeekStatsDialog {store} />
   <SearchPalette {store} />
   <PlaylistPicker {store} />

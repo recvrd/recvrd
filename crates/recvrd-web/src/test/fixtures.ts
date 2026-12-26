@@ -2,6 +2,8 @@ import { vi } from 'vitest';
 import type { CacheScope } from '@api/CacheScope';
 import type { DownloadStatus } from '@api/DownloadStatus';
 import type { HistoryEntry } from '@api/HistoryEntry';
+import type { MediaFormat } from '@api/MediaFormat';
+import type { MediaKind } from '@api/MediaKind';
 import type { Playlist } from '@api/Playlist';
 import type { PlaylistDetail } from '@api/PlaylistDetail';
 import type { ProviderInfo } from '@api/ProviderInfo';
@@ -47,6 +49,39 @@ export function makeTrack(id: string, overrides: Partial<Track> = {}): Track {
     duration: '3:00',
     ...overrides,
   };
+}
+
+export function makeMediaFormat(
+  id: string,
+  kind: MediaKind,
+  overrides: Partial<MediaFormat> = {},
+): MediaFormat {
+  return {
+    id,
+    label: kind === 'video' ? 'Full HD Video' : 'Audio (MP3)',
+    source: {
+      url: `https://example.com/${id}.${kind === 'video' ? 'mp4' : 'mp3'}`,
+      mime: kind === 'video' ? 'video/mp4' : 'audio/mpeg',
+      length: 1024,
+      seekable: true,
+      kind,
+    },
+    ...overrides,
+  };
+}
+
+export function makeFormattedTrack(
+  id: string,
+  overrides: Partial<Track> = {},
+): Track {
+  const audio = makeMediaFormat('audio', 'audio');
+  const video = makeMediaFormat('video-1080p', 'video', { height: 1080 });
+  return makeTrack(id, {
+    provider: 'rss',
+    source: audio.source,
+    formats: [audio, video],
+    ...overrides,
+  });
 }
 
 export function makePlaylist(id: string, overrides: Partial<Playlist> = {}): Playlist {
@@ -261,6 +296,13 @@ export function makeApi(
     trackStats: vi.fn(async (provider, trackId) =>
       makeTrackStats(makeTrack(trackId, { provider })),
     ),
+    mediaUrl: vi.fn(
+      (provider, trackId, formatId) =>
+        `/api/tracks/${encodeURIComponent(provider)}/${encodeURIComponent(trackId)}/media${
+          formatId ? `?format=${encodeURIComponent(formatId)}` : ''
+        }`,
+    ),
+    cacheMedia: vi.fn(async () => ({ ok: true })),
     setTrackLike: vi.fn(async () => ({ ok: true })),
     tidalLoginStatus: vi.fn(async () => ({ state: 'logged_out' as const })),
     startTidalLogin: vi.fn(async () => ({

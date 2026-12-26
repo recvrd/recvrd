@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { AppStore } from '../store.svelte';
   import { downloadLabel, durationSeconds, coverUrl, trackMetadataFacts } from '../api';
+  import MediaFormatSelect from './MediaFormatSelect.svelte';
   import SeekBar from './SeekBar.svelte';
   import VolumeControl from './VolumeControl.svelte';
 
@@ -60,6 +61,7 @@
             Track {store.queue.current + 1} of {store.queue.items.length}
           </div>
         {/if}
+        <MediaFormatSelect {store} {track} />
         <div class="badges">
           {#if sourceLabel}
             <span class="badge source">{sourceLabel}</span>

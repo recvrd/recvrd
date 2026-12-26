@@ -417,6 +417,7 @@ mod tests {
                 seekable: true,
                 kind: MediaKind::Audio,
             })),
+            formats: Vec::new(),
             metadata: Some(Box::new(TrackMetadata {
                 feed_url: Some("https://example.com/feed.xml".to_string()),
                 ..Default::default()

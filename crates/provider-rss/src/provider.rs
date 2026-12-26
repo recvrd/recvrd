@@ -14,13 +14,15 @@ use std::{
 use async_trait::async_trait;
 use common_structs::{MediaKind, ProviderId, TrackKey, TrackMetadata, TrackSource};
 use download_manager::{DownloadError, TrackDownloader};
-use recvrd_api::{MusicApi, Playlist, PlaylistEditError, RssFeed, SearchResults, Track};
+use recvrd_api::{
+    MusicApi, Playlist, PlaylistEditError, RssFeed, SearchResults, Track, TrackDetail,
+};
 use recvrd_core::{CoverFetcher, Track as CoreTrack};
 use reqwest::header::{CONTENT_TYPE, ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
 
 use crate::{
     feed::{Feed, episode_id, feed_id, parse_feed},
-    store::{RssStore, StoredEpisode, StoredFeed},
+    store::{RssStore, StoredEpisode, StoredFeed, StoredFormat},
 };
 
 /// Largest feed body the provider accepts.
@@ -345,10 +347,43 @@ fn apply_feed(
     state.episodes.retain(|episode| episode.feed_url != url);
     let mut skipped = 0;
     for episode in &feed.episodes {
-        let Some(extension) = episode.extension() else {
+        let mut enclosure_url = episode.enclosure_url.clone();
+        let mut enclosure_type = episode.enclosure_type.clone();
+        let mut enclosure_length = episode.enclosure_length;
+        let mut alternates = Vec::new();
+        if episode.extension().is_none()
+            && let Some(first) = episode
+                .alternates
+                .iter()
+                .find(|alternate| alternate.extension().is_some())
+                .cloned()
+        {
+            enclosure_url = first.url;
+            enclosure_type = first.mime;
+            enclosure_length = first.length;
+        }
+        let extension = common_structs::extension_for_source(
+            (!enclosure_type.is_empty()).then_some(enclosure_type.as_str()),
+            &enclosure_url,
+        );
+        let Some(extension) = extension else {
             skipped += 1;
             continue;
         };
+        for alternate in &episode.alternates {
+            if alternate.url == enclosure_url || alternate.extension().is_none() {
+                continue;
+            }
+            alternates.push(StoredFormat {
+                url: alternate.url.clone(),
+                mime: alternate.mime.clone(),
+                length: alternate.length,
+                title: alternate.title.clone(),
+                bitrate: alternate.bitrate,
+                height: alternate.height,
+                codecs: alternate.codecs.clone(),
+            });
+        }
         state.episodes.push(StoredEpisode {
             feed_url: url.to_string(),
             guid: episode.identity.clone(),
@@ -357,15 +392,16 @@ fn apply_feed(
             artist: episode.author.clone(),
             album: album.clone(),
             duration: episode.duration.clone(),
-            enclosure_url: episode.enclosure_url.clone(),
-            enclosure_type: episode.enclosure_type.clone(),
-            enclosure_length: episode.enclosure_length,
+            enclosure_url,
+            enclosure_type,
+            enclosure_length,
             extension: extension.to_string(),
+            alternates,
             cover_url: episode.cover_url.clone().or(feed.image_url.clone()),
         });
     }
     if skipped > 0 {
-        log::warn!("feed {url} has {skipped} episodes without a supported audio enclosure");
+        log::warn!("feed {url} has {skipped} episodes without a supported media enclosure");
     }
     match state.feeds.iter_mut().find(|stored| stored.url == url) {
         Some(stored) => {
@@ -401,10 +437,88 @@ fn feed_dto(state: &RssStore) -> impl Fn(&StoredFeed) -> RssFeed + '_ {
 
 /// Build the API track for one stored episode.
 fn track_dto(episode: &StoredEpisode) -> Track {
-    let mime = if episode.enclosure_type.is_empty() {
+    let default_mime = if episode.enclosure_type.is_empty() {
         mime_for_extension(&episode.extension)
     } else {
         Some(episode.enclosure_type.clone())
+    };
+    let default_source = TrackSource {
+        url: episode.enclosure_url.clone(),
+        mime: default_mime.clone(),
+        length: episode.enclosure_length,
+        seekable: episode.enclosure_length.is_some(),
+        kind: kind_for(default_mime.as_deref(), &episode.enclosure_url),
+    };
+    let mut formats = Vec::new();
+    if !episode.alternates.is_empty() {
+        let mut audio_count = 0usize;
+        let mut video_count = 0usize;
+        let mut push = |source: TrackSource,
+                        label: Option<&str>,
+                        bitrate: Option<u32>,
+                        height: Option<u32>,
+                        codecs: Option<String>| {
+            let ordinal = match source.kind {
+                MediaKind::Audio => {
+                    let value = audio_count;
+                    audio_count += 1;
+                    value
+                }
+                MediaKind::Video => {
+                    let value = video_count;
+                    video_count += 1;
+                    value
+                }
+            };
+            let mime = source.mime.as_deref();
+            formats.push(common_structs::MediaFormat {
+                id: common_structs::media_format_id(source.kind, ordinal, height),
+                label: label
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| common_structs::media_format_label(source.kind, mime)),
+                source,
+                bitrate,
+                height,
+                codecs,
+            });
+        };
+        push(default_source.clone(), None, None, None, None);
+        for alternate in &episode.alternates {
+            let mime = if alternate.mime.is_empty() {
+                alternate
+                    .url
+                    .split(['?', '#'])
+                    .next()
+                    .and_then(|path| path.rsplit('.').next())
+                    .map(str::to_ascii_lowercase)
+                    .and_then(|suffix| mime_for_extension(&suffix))
+            } else {
+                Some(alternate.mime.clone())
+            };
+            let source = TrackSource {
+                url: alternate.url.clone(),
+                mime,
+                length: alternate.length,
+                seekable: alternate.length.is_some(),
+                kind: kind_for(
+                    (!alternate.mime.is_empty()).then_some(alternate.mime.as_str()),
+                    &alternate.url,
+                ),
+            };
+            push(
+                source,
+                alternate.title.as_deref(),
+                alternate.bitrate,
+                alternate.height,
+                alternate.codecs.clone(),
+            );
+        }
+    }
+    let formats = if formats.len() > 1 {
+        formats
+    } else {
+        Vec::new()
     };
     Track {
         provider: ProviderId::Rss,
@@ -413,13 +527,8 @@ fn track_dto(episode: &StoredEpisode) -> Track {
         artist: episode.artist.clone(),
         album: episode.album.clone(),
         duration: episode.duration.clone(),
-        source: Some(Box::new(TrackSource {
-            url: episode.enclosure_url.clone(),
-            mime,
-            length: episode.enclosure_length,
-            seekable: episode.enclosure_length.is_some(),
-            kind: MediaKind::Audio,
-        })),
+        source: Some(Box::new(default_source)),
+        formats,
         metadata: Some(Box::new(TrackMetadata {
             image_url: episode.cover_url.clone(),
             channel_title: Some(episode.album.clone()),
@@ -431,6 +540,25 @@ fn track_dto(episode: &StoredEpisode) -> Track {
     }
 }
 
+/// Return the media kind from the MIME type or extension.
+fn kind_for(mime: Option<&str>, url: &str) -> MediaKind {
+    if mime.is_some_and(|mime| mime.trim().to_ascii_lowercase().starts_with("video/")) {
+        return MediaKind::Video;
+    }
+    if mime.is_none() {
+        let suffix = url
+            .split(['?', '#'])
+            .next()
+            .and_then(|path| path.rsplit('.').next())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(suffix.as_str(), "mp4" | "m4v" | "webm") {
+            return MediaKind::Video;
+        }
+    }
+    MediaKind::Audio
+}
+
 /// The MIME type for a stored enclosure extension.
 fn mime_for_extension(extension: &str) -> Option<String> {
     let mime = match extension {
@@ -438,6 +566,8 @@ fn mime_for_extension(extension: &str) -> Option<String> {
         "m4a" => "audio/mp4",
         "ogg" => "audio/ogg",
         "flac" => "audio/flac",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
         _ => return None,
     };
     Some(mime.to_string())
@@ -489,6 +619,20 @@ impl MusicApi for RssProvider {
             .filter(|episode| episode.feed_url == url)
             .map(track_dto)
             .collect())
+    }
+
+    async fn track_detail(&self, provider: ProviderId, id: &str) -> Result<TrackDetail, String> {
+        check_provider(provider)?;
+        let state = self.state.read().unwrap();
+        let episode = state
+            .episodes
+            .iter()
+            .find(|episode| episode.track_id == id)
+            .ok_or_else(|| format!("RSS track {id} not found"))?;
+        Ok(TrackDetail {
+            track: track_dto(episode),
+            description: None,
+        })
     }
 
     async fn search(&self, provider: ProviderId, query: &str) -> Result<SearchResults, String> {
@@ -565,26 +709,18 @@ impl TrackDownloader for RssProvider {
         progress: &(dyn Fn(usize) + Send + Sync),
     ) -> Result<(), DownloadError> {
         let key = track.key();
-        let Some(episode) = self.episode(&key) else {
-            return Err(DownloadError::BackendFailed(format!(
-                "unknown RSS track {key}"
-            )));
-        };
-        let mut response = self
-            .client
-            .get(&episode.enclosure_url)
-            .send()
-            .await
-            .map_err(|error| {
-                DownloadError::BackendFailed(format!(
-                    "could not fetch enclosure {}: {error}",
-                    episode.enclosure_url
-                ))
-            })?;
+        let url = track
+            .source
+            .as_ref()
+            .map(|source| source.url.clone())
+            .or_else(|| self.episode(&key).map(|episode| episode.enclosure_url))
+            .ok_or_else(|| DownloadError::BackendFailed(format!("unknown RSS track {key}")))?;
+        let mut response = self.client.get(&url).send().await.map_err(|error| {
+            DownloadError::BackendFailed(format!("could not fetch enclosure {url}: {error}"))
+        })?;
         if !response.status().is_success() {
             return Err(DownloadError::BackendFailed(format!(
-                "enclosure {} returned status {}",
-                episode.enclosure_url,
+                "enclosure {url} returned status {}",
                 response.status()
             )));
         }
@@ -605,8 +741,7 @@ impl TrackDownloader for RssProvider {
                 Ok(None) => break,
                 Err(error) => {
                     return Err(DownloadError::BackendFailed(format!(
-                        "could not read enclosure {}: {error}",
-                        episode.enclosure_url
+                        "could not read enclosure {url}: {error}"
                     )));
                 }
             }
@@ -618,8 +753,12 @@ impl TrackDownloader for RssProvider {
     }
 
     fn audio_extension(&self, track: &CoreTrack) -> String {
-        self.episode(&track.key())
-            .map(|episode| episode.extension)
+        track
+            .source
+            .as_deref()
+            .and_then(TrackSource::extension)
+            .map(str::to_string)
+            .or_else(|| self.episode(&track.key()).map(|episode| episode.extension))
             .unwrap_or_else(|| "mp3".to_string())
     }
 }
@@ -679,6 +818,7 @@ mod tests {
             enclosure_type: "audio/mpeg".to_string(),
             enclosure_length: Some(1024),
             extension: "mp3".to_string(),
+            alternates: Vec::new(),
             cover_url: None,
         }
     }
@@ -693,10 +833,67 @@ mod tests {
         assert_eq!(source.length, Some(1024));
         assert!(source.seekable);
         assert_eq!(source.kind, MediaKind::Audio);
+        assert!(track.formats.is_empty());
         assert_eq!(
             track.metadata.unwrap().feed_url.as_deref(),
             Some("https://example.com/feed.xml")
         );
+    }
+
+    #[test]
+    fn track_dto_exposes_audio_and_video_formats() {
+        let mut episode = stored_episode();
+        episode.alternates.push(StoredFormat {
+            url: "https://example.com/ep1.mp4".to_string(),
+            mime: "video/mp4".to_string(),
+            length: Some(4096),
+            title: Some("Full HD Video".to_string()),
+            bitrate: Some(2_190_000),
+            height: Some(1080),
+            codecs: Some("avc1.640028,mp4a.40.2".to_string()),
+        });
+        let track = track_dto(&episode);
+        let source = track.source.unwrap();
+        assert_eq!(source.url, "https://example.com/ep1.mp3");
+        assert_eq!(track.formats.len(), 2);
+        assert_eq!(track.formats[0].id, "audio");
+        assert_eq!(track.formats[0].label, "Audio (MP3)");
+        assert_eq!(track.formats[0].source.kind, MediaKind::Audio);
+        assert_eq!(track.formats[1].id, "video-1080p");
+        assert_eq!(track.formats[1].label, "Full HD Video");
+        assert_eq!(track.formats[1].source.kind, MediaKind::Video);
+        assert_eq!(track.formats[1].source.mime.as_deref(), Some("video/mp4"));
+        assert_eq!(track.formats[1].height, Some(1080));
+        assert_eq!(track.formats[1].bitrate, Some(2_190_000));
+        assert_eq!(
+            track.formats[1].codecs.as_deref(),
+            Some("avc1.640028,mp4a.40.2")
+        );
+    }
+
+    #[test]
+    fn selected_video_source_uses_the_video_extension() {
+        let mut episode = stored_episode();
+        episode.alternates.push(StoredFormat {
+            url: "https://example.com/ep1.mp4".to_string(),
+            mime: "video/mp4".to_string(),
+            length: Some(4096),
+            ..Default::default()
+        });
+        let track = core_track(&episode);
+        let (provider, _dir) = provider();
+        let video = TrackSource {
+            url: "https://example.com/ep1.mp4".to_string(),
+            mime: Some("video/mp4".to_string()),
+            length: Some(4096),
+            seekable: true,
+            kind: MediaKind::Video,
+        };
+        let video_track = CoreTrack {
+            source: Some(Box::new(video)),
+            ..track
+        };
+        assert_eq!(provider.audio_extension(&video_track), "mp4");
     }
 
     /// Build the core track for one stored episode.
@@ -887,6 +1084,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn add_feed_exposes_alternate_video_format() {
+        let xml = r#"<?xml version="1.0"?>
+            <rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0">
+            <channel><title>Video Show</title>
+            <item><title>Episode</title><guid>g1</guid>
+              <enclosure url="https://example.com/ep.mp3" type="audio/mpeg" length="123"/>
+              <podcast:alternateEnclosure type="video/mp4" title="Full HD Video" length="456" bitrate="2190000" height="1080">
+                <podcast:source uri="https://example.com/ep.mp4"/>
+              </podcast:alternateEnclosure>
+            </item>
+            </channel></rss>"#;
+        let server = FixtureServer::start(move |_, _| (200, vec![], xml.as_bytes().to_vec())).await;
+        let (provider, _dir) = provider();
+        let feed = provider
+            .add_feed(&format!("{}/feed.xml", server.url))
+            .await
+            .unwrap();
+        let tracks = provider.playlist(ProviderId::Rss, &feed.id).await.unwrap();
+        assert_eq!(tracks.len(), 1);
+        let track = &tracks[0];
+        assert_eq!(
+            track.source.as_deref().unwrap().url,
+            "https://example.com/ep.mp3"
+        );
+        assert_eq!(track.formats.len(), 2);
+        assert_eq!(track.formats[0].id, "audio");
+        assert_eq!(track.formats[1].id, "video-1080p");
+        assert_eq!(track.formats[1].label, "Full HD Video");
+        assert_eq!(track.formats[1].height, Some(1080));
+        assert_eq!(track.formats[1].bitrate, Some(2_190_000));
+        assert_eq!(track.formats[1].source.kind, MediaKind::Video);
+    }
+
+    #[tokio::test]
     async fn refresh_uses_conditional_get_and_keeps_episodes() {
         let server = FixtureServer::start(|_, _| {
             (
@@ -1015,6 +1246,60 @@ mod tests {
             .unwrap();
         assert_eq!(std::fs::read(&output).unwrap(), audio);
         assert_eq!(*seen.lock().unwrap().last().unwrap(), 100);
+    }
+
+    #[tokio::test]
+    async fn download_uses_the_selected_format_source() {
+        let video = b"video-bytes".to_vec();
+        let sent = video.clone();
+        let server = FixtureServer::start(move |_, _| {
+            (
+                200,
+                vec![("Content-Type".to_string(), "video/mp4".to_string())],
+                sent.clone(),
+            )
+        })
+        .await;
+        let (provider, _dir) = provider();
+        let dir = tempdir().unwrap();
+        let output = dir.path().join("out.part");
+        let mut track = core_track(&stored_episode());
+        track.source = Some(Box::new(TrackSource {
+            url: format!("{}/video.mp4", server.url),
+            mime: Some("video/mp4".to_string()),
+            length: Some(video.len() as u64),
+            seekable: true,
+            kind: MediaKind::Video,
+        }));
+        provider.download(&track, &output, &|_| {}).await.unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), video);
+        assert_eq!(provider.audio_extension(&track), "mp4");
+    }
+
+    #[tokio::test]
+    async fn track_detail_returns_the_formats() {
+        let (provider, _dir) = provider();
+        let mut episode = stored_episode();
+        episode.alternates.push(StoredFormat {
+            url: "https://example.com/ep1.mp4".to_string(),
+            mime: "video/mp4".to_string(),
+            length: Some(4096),
+            title: Some("Full HD Video".to_string()),
+            height: Some(1080),
+            ..Default::default()
+        });
+        let id = episode.track_id.clone();
+        provider.state.write().unwrap().episodes.push(episode);
+        let detail = provider.track_detail(ProviderId::Rss, &id).await.unwrap();
+        assert_eq!(detail.track.formats.len(), 2);
+        assert_eq!(detail.track.formats[1].id, "video-1080p");
+        assert!(detail.description.is_none());
+        assert!(
+            provider
+                .track_detail(ProviderId::Rss, "0123456789abcdef0123456789abcdef")
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

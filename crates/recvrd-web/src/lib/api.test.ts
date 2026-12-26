@@ -243,6 +243,28 @@ describe('api client', () => {
     expect(api.localPlaylistOpmlUrl('lp/1')).toBe('/api/local-playlists/lp%2F1/opml');
   });
 
+  it('builds media URLs with encoded track IDs and format IDs', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApi();
+    expect(api.mediaUrl('podverse', 'a/b', 'video-1080p')).toBe(
+      '/api/tracks/podverse/a%2Fb/media?format=video-1080p',
+    );
+    expect(api.mediaUrl('rss', 'track-1')).toBe('/api/tracks/rss/track-1/media');
+
+    await api.cacheMedia('podverse', 'a/b', 'video-1080p');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/tracks/podverse/a%2Fb/cache?format=video-1080p',
+      expect.objectContaining({ method: 'POST', body: '{}' }),
+    );
+  });
+
   it('calls the RSS feed endpoints', async () => {
     const fetchMock = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) =>

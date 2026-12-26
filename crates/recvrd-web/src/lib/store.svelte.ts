@@ -3,6 +3,8 @@ import type { CacheSizes } from '@api/CacheSizes';
 import type { DownloadStatus } from '@api/DownloadStatus';
 import type { EventKind } from '@api/EventKind';
 import type { HistoryEntry } from '@api/HistoryEntry';
+import type { MediaFormat } from '@api/MediaFormat';
+import type { MediaKind } from '@api/MediaKind';
 import type { PlaybackMode } from '@api/PlaybackMode';
 import type { Playlist } from '@api/Playlist';
 import type { PlaylistDetail } from '@api/PlaylistDetail';
@@ -42,6 +44,7 @@ export type FocusPane = 'sidebar' | 'main';
 export const PLAYER_LAYOUT_KEY = 'recvrd.player-layout';
 export const LEGACY_PLAYER_LAYOUT_KEY = 'ytermusicd.player-layout';
 export const VISUALIZER_KEY = 'recvrd.visualizer';
+export const PODCAST_FORMAT_KEY = 'recvrd.podcast-format';
 export const PROVIDER_KEY = 'recvrd.provider';
 export const LEGACY_PROVIDER_KEY = 'ytermusicd.provider';
 
@@ -227,6 +230,10 @@ export class AppStore {
   volume = $state(50);
   playerLayout = $state<PlayerLayout>('compact');
   fullPlayerOpen = $state(false);
+  videoOpen = $state(false);
+  videoTrack = $state<Track | null>(null);
+  videoFormat = $state<MediaFormat | null>(null);
+  podcastFormat = $state<MediaKind>('audio');
   geekStatsOpen = $state(false);
   geekStatsLoading = $state(false);
   geekStats = $state<TrackStats | null>(null);
@@ -269,6 +276,8 @@ export class AppStore {
       ...options,
     };
     this.playerLayout = readPlayerLayout();
+    this.podcastFormat =
+      readStored(PODCAST_FORMAT_KEY, PODCAST_FORMAT_KEY) === 'video' ? 'video' : 'audio';
     this.activeProvider = readProvider();
     this.events = new EventStream({
       create: options.createEventSource,
@@ -1284,9 +1293,122 @@ export class AppStore {
     }
   }
 
-  async playTrack(track: Track): Promise<void> {
+  /// Return the format whose source matches the track source.
+  selectedFormatId(track: Track): string | null {
+    const formats = track.formats ?? [];
+    if (formats.length === 0) return null;
+    const source = track.source;
+    if (!source) return formats[0].id;
+    const match = formats.find(
+      (format) =>
+        format.source.url === source.url && format.source.kind === source.kind,
+    );
+    return match?.id ?? formats[0].id;
+  }
+
+  /// Select the format for the preferred kind, or a synthetic video format.
+  formatForTrack(track: Track, formatId?: string): MediaFormat | null {
+    const formats = track.formats ?? [];
+    if (formatId) {
+      return formats.find((format) => format.id === formatId) ?? null;
+    }
+    if (formats.length > 0) {
+      return (
+        formats.find((format) => format.source.kind === this.podcastFormat) ??
+        formats[0]
+      );
+    }
+    if (track.source?.kind === 'video') {
+      return { id: '', label: 'Video', source: track.source };
+    }
+    return null;
+  }
+
+  get videoUrl(): string | null {
+    if (!this.videoTrack || !this.videoFormat) return null;
+    return this.api.mediaUrl(
+      this.videoTrack.provider,
+      this.videoTrack.track_id,
+      this.videoFormat.id || undefined,
+    );
+  }
+
+  async playTrack(track: Track, formatId?: string): Promise<void> {
+    const formats = track.formats ?? [];
+    if (formatId && !formats.some((format) => format.id === formatId)) {
+      this.notify('error', `Unknown media format ${formatId}.`);
+      return;
+    }
+    const format = this.formatForTrack(track, formatId);
+    if (format?.source.kind === 'video') {
+      await this.openVideo(track, format);
+      return;
+    }
+    const selected =
+      format && formats.length > 0 ? { ...track, source: format.source } : track;
     try {
-      this.applyStatus(await this.api.playTrack(track));
+      this.applyStatus(await this.api.playTrack(selected));
+      await this.refreshQueue();
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
+  async openVideo(track: Track, format: MediaFormat): Promise<void> {
+    this.videoTrack = track;
+    this.videoFormat = format;
+    this.videoOpen = true;
+    this.fullPlayerOpen = false;
+    if (this.status?.playback.state === 'playing') {
+      try {
+        this.applyStatus(await this.api.pause());
+      } catch (error) {
+        this.report(error);
+      }
+    }
+    const provider = this.providers.find((entry) => entry.id === track.provider);
+    if (
+      !this.offline &&
+      provider &&
+      provider.playback !== 'stream' &&
+      track.provider !== 'local' &&
+      track.provider !== 'tidal'
+    ) {
+      void this.api
+        .cacheMedia(track.provider, track.track_id, format.id || undefined)
+        .catch((error) => this.report(error));
+    }
+  }
+
+  closeVideo(): void {
+    this.videoOpen = false;
+    this.videoTrack = null;
+    this.videoFormat = null;
+  }
+
+  setPodcastFormat(kind: MediaKind): void {
+    this.podcastFormat = kind;
+    try {
+      globalThis.localStorage?.setItem(PODCAST_FORMAT_KEY, kind);
+    } catch {
+      // Storage can be denied.
+    }
+  }
+
+  async selectCurrentFormat(formatId: string): Promise<void> {
+    const track = this.currentTrack;
+    if (!track) return;
+    const format = track.formats?.find((entry) => entry.id === formatId);
+    if (!format) return;
+    if (format.source.kind === 'video') {
+      await this.openVideo(track, format);
+      return;
+    }
+    if (track.source?.url === format.source.url) return;
+    try {
+      this.applyStatus(
+        await this.api.playTrack({ ...track, source: format.source }),
+      );
       await this.refreshQueue();
     } catch (error) {
       this.report(error);
@@ -1310,7 +1432,7 @@ export class AppStore {
     if (!this.queue) return;
     const track = this.queue.items[index]?.track;
     if (track) {
-      await this.playTrack(track);
+      await this.playTrack(track, this.selectedFormatId(track) ?? undefined);
       this.selection = index;
     }
   }
@@ -1941,6 +2063,10 @@ export class AppStore {
   }
 
   closeOverlays(): void {
+    if (this.videoOpen) {
+      this.closeVideo();
+      return;
+    }
     if (this.fullPlayerOpen) {
       this.fullPlayerOpen = false;
       return;

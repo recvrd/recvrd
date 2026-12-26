@@ -2,7 +2,8 @@
 
 use async_trait::async_trait;
 use common_structs::{
-    MediaKind, ProviderId, TrackKey, TrackMetadata, TrackSource, format_duration_secs,
+    MediaFormat, MediaKind, ProviderId, TrackKey, TrackMetadata, TrackSource, format_duration_secs,
+    media_format_id, media_format_label,
 };
 use download_manager::{DownloadError, TrackDownloader};
 use recvrd_api::{
@@ -444,6 +445,7 @@ fn track_from_item(item: &Item, channel: Option<&ChannelResponse>) -> Option<Tra
         .or(channel_author)
         .or_else(|| channel_title.clone())
         .unwrap_or_default();
+    let (source, formats) = sources_from_item(item);
     Some(Track {
         provider: ProviderId::Podverse,
         track_id,
@@ -456,60 +458,168 @@ fn track_from_item(item: &Item, channel: Option<&ChannelResponse>) -> Option<Tra
                 .and_then(|about| about.duration.as_deref())
                 .unwrap_or_default(),
         ),
-        source: source_from_item(item).map(Box::new),
+        source: source.map(Box::new),
+        formats,
         metadata: Some(Box::new(metadata_from_item(item, channel))),
         cached: false,
         liked: None,
     })
 }
 
-fn source_from_item(item: &Item) -> Option<TrackSource> {
-    let url = item
+/// One enclosure candidate before it becomes a media format.
+struct SourceCandidate {
+    url: String,
+    mime: Option<String>,
+    length: Option<u64>,
+    title: Option<String>,
+    bitrate: Option<u32>,
+    height: Option<u32>,
+    codecs: Option<String>,
+}
+
+fn sources_from_item(item: &Item) -> (Option<TrackSource>, Vec<MediaFormat>) {
+    let preferred = item
         .guid_enclosure_url
         .clone()
         .or_else(|| item.media_url.clone())
-        .or_else(|| item.enclosure_url.clone())
-        .or_else(|| {
-            item.item_enclosures.iter().find_map(|enclosure| {
-                enclosure
-                    .item_enclosure_sources
-                    .iter()
-                    .find_map(|source| source.uri.clone())
-            })
-        })?;
-    let mime = item
-        .item_enclosures
-        .iter()
-        .find_map(|enclosure| enclosure.mime.clone())
-        .or_else(|| {
-            item.item_enclosures.iter().find_map(|enclosure| {
-                enclosure
-                    .item_enclosure_sources
-                    .iter()
-                    .find_map(|source| source.content_type.clone())
-            })
-        });
-    let length = item.item_enclosures.iter().find_map(|enclosure| {
-        enclosure
+        .or_else(|| item.enclosure_url.clone());
+    let mut candidates: Vec<SourceCandidate> = Vec::new();
+    for enclosure in &item.item_enclosures {
+        let length = enclosure
             .length
             .as_deref()
-            .and_then(|length| length.parse().ok())
-    });
-    let kind = if mime
-        .as_deref()
-        .is_some_and(|mime| mime.starts_with("video/"))
+            .and_then(|length| length.parse().ok());
+        let bitrate = enclosure
+            .bitrate
+            .as_deref()
+            .and_then(|value| value.parse().ok());
+        let mime = enclosure.mime.clone();
+        if enclosure.item_enclosure_sources.is_empty() {
+            continue;
+        }
+        for source in &enclosure.item_enclosure_sources {
+            let Some(url) = source.uri.clone().filter(|url| !url.trim().is_empty()) else {
+                continue;
+            };
+            if candidates.iter().any(|candidate| candidate.url == url) {
+                continue;
+            }
+            let source_mime = source.content_type.clone().or_else(|| {
+                (enclosure.item_enclosure_sources.len() == 1)
+                    .then(|| mime.clone())
+                    .flatten()
+            });
+            candidates.push(SourceCandidate {
+                url,
+                mime: source_mime,
+                length,
+                title: enclosure.title.clone(),
+                bitrate,
+                height: enclosure.height,
+                codecs: enclosure.codecs.clone(),
+            });
+        }
+    }
+    if let Some(url) = preferred.clone().filter(|url| !url.trim().is_empty())
+        && !candidates.iter().any(|candidate| candidate.url == url)
     {
-        MediaKind::Video
+        let matched = item.item_enclosures.iter().find(|enclosure| {
+            enclosure
+                .item_enclosure_sources
+                .iter()
+                .any(|source| source.uri.as_deref() == Some(url.as_str()))
+        });
+        candidates.insert(
+            0,
+            SourceCandidate {
+                url,
+                mime: matched.and_then(|enclosure| enclosure.mime.clone()),
+                length: matched
+                    .and_then(|enclosure| enclosure.length.as_deref())
+                    .and_then(|length| length.parse().ok()),
+                title: matched.and_then(|enclosure| enclosure.title.clone()),
+                bitrate: matched
+                    .and_then(|enclosure| enclosure.bitrate.as_deref())
+                    .and_then(|value| value.parse().ok()),
+                height: matched.and_then(|enclosure| enclosure.height),
+                codecs: matched.and_then(|enclosure| enclosure.codecs.clone()),
+            },
+        );
+    }
+    if candidates.is_empty() {
+        return (None, Vec::new());
+    }
+    if let Some(url) = preferred.as_deref()
+        && let Some(index) = candidates.iter().position(|candidate| candidate.url == url)
+        && index != 0
+    {
+        let default = candidates.remove(index);
+        candidates.insert(0, default);
+    }
+    let mut audio_count = 0usize;
+    let mut video_count = 0usize;
+    let formats: Vec<MediaFormat> = candidates
+        .into_iter()
+        .map(|candidate| {
+            let kind = kind_for(candidate.mime.as_deref(), &candidate.url);
+            let ordinal = match kind {
+                MediaKind::Audio => {
+                    let value = audio_count;
+                    audio_count += 1;
+                    value
+                }
+                MediaKind::Video => {
+                    let value = video_count;
+                    video_count += 1;
+                    value
+                }
+            };
+            let source = TrackSource {
+                url: candidate.url,
+                mime: candidate.mime.clone(),
+                length: candidate.length,
+                seekable: candidate.length.is_some(),
+                kind,
+            };
+            let label = candidate
+                .title
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| media_format_label(kind, candidate.mime.as_deref()));
+            MediaFormat {
+                id: media_format_id(kind, ordinal, candidate.height),
+                label,
+                source,
+                bitrate: candidate.bitrate,
+                height: candidate.height,
+                codecs: candidate.codecs,
+            }
+        })
+        .collect();
+    let default = formats[0].source.clone();
+    let formats = if formats.len() > 1 {
+        formats
     } else {
-        MediaKind::Audio
+        Vec::new()
     };
-    Some(TrackSource {
-        url,
-        mime,
-        length,
-        seekable: length.is_some(),
-        kind,
-    })
+    (Some(default), formats)
+}
+
+fn kind_for(mime: Option<&str>, url: &str) -> MediaKind {
+    if mime.is_some_and(|mime| mime.trim().to_ascii_lowercase().starts_with("video/")) {
+        return MediaKind::Video;
+    }
+    if mime.is_none() {
+        let suffix = url
+            .split(['?', '#'])
+            .next()
+            .and_then(|path| path.rsplit('.').next())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(suffix.as_str(), "mp4" | "m4v" | "webm") {
+            return MediaKind::Video;
+        }
+    }
+    MediaKind::Audio
 }
 
 fn metadata_from_item(item: &Item, channel: Option<&ChannelResponse>) -> TrackMetadata {
@@ -611,24 +721,7 @@ fn normalize_duration(raw: &str) -> String {
 }
 
 fn extension_for_source(source: &TrackSource) -> String {
-    if let Some(mime) = &source.mime {
-        let extension = match mime.as_str() {
-            "audio/mpeg" | "audio/mp3" => Some("mp3"),
-            "audio/mp4" | "audio/x-m4a" | "audio/aac" => Some("m4a"),
-            "audio/ogg" | "audio/vorbis" => Some("ogg"),
-            "audio/flac" | "audio/x-flac" => Some("flac"),
-            _ => None,
-        };
-        if let Some(extension) = extension {
-            return extension.to_string();
-        }
-    }
-    let path = source.url.split(['?', '#']).next().unwrap_or(&source.url);
-    let suffix = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    match suffix.as_str() {
-        "mp3" | "m4a" | "ogg" | "flac" => suffix,
-        _ => "mp3".to_string(),
-    }
+    source.extension().unwrap_or("mp3").to_string()
 }
 
 #[cfg(test)]
@@ -831,6 +924,7 @@ mod tests {
             album: "Rock The Halls".to_string(),
             duration: "4:03".to_string(),
             source: Some(Box::new(source)),
+            formats: Vec::new(),
             metadata: None,
             liked: None,
         }
@@ -988,6 +1082,50 @@ mod tests {
         let progress = progress.lock().unwrap();
         assert_eq!(progress.first(), Some(&0));
         assert_eq!(progress.last(), Some(&100));
+    }
+
+    #[test]
+    fn maps_audio_and_video_enclosures_to_formats() {
+        use crate::client::{Enclosure, EnclosureSource};
+        let item = Item {
+            id_text: Some("item-1".to_string()),
+            guid_enclosure_url: Some("https://example.com/audio.mp3".to_string()),
+            item_enclosures: vec![
+                Enclosure {
+                    mime: Some("audio/mpeg".to_string()),
+                    length: Some("1024".to_string()),
+                    item_enclosure_sources: vec![EnclosureSource {
+                        uri: Some("https://example.com/audio.mp3".to_string()),
+                        content_type: None,
+                    }],
+                    ..Default::default()
+                },
+                Enclosure {
+                    mime: Some("video/mp4".to_string()),
+                    length: Some("4096".to_string()),
+                    title: Some("Full HD Video".to_string()),
+                    height: Some(1080),
+                    item_enclosure_sources: vec![EnclosureSource {
+                        uri: Some("https://example.com/video.mp4".to_string()),
+                        content_type: None,
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let track = track_from_item(&item, None).unwrap();
+        assert_eq!(
+            track.source.as_deref().unwrap().url,
+            "https://example.com/audio.mp3"
+        );
+        assert_eq!(track.formats.len(), 2);
+        assert_eq!(track.formats[0].id, "audio");
+        assert_eq!(track.formats[0].source.kind, MediaKind::Audio);
+        assert_eq!(track.formats[1].id, "video-1080p");
+        assert_eq!(track.formats[1].label, "Full HD Video");
+        assert_eq!(track.formats[1].source.kind, MediaKind::Video);
+        assert_eq!(track.formats[1].source.mime.as_deref(), Some("video/mp4"));
     }
 
     #[test]

@@ -67,6 +67,8 @@ export interface RecvrdApi {
   search(query: string, provider?: ProviderId): Promise<SearchResults>;
   trackDetail(provider: ProviderId, trackId: string): Promise<TrackDetail>;
   trackStats(provider: ProviderId, trackId: string): Promise<TrackStats>;
+  mediaUrl(provider: ProviderId, trackId: string, formatId?: string): string;
+  cacheMedia(provider: ProviderId, trackId: string, formatId?: string): Promise<OkResponse>;
   setTrackLike(provider: ProviderId, trackId: string, liked: boolean): Promise<OkResponse>;
   queue(): Promise<Queue>;
   history(): Promise<HistoryEntry[]>;
@@ -259,6 +261,15 @@ export function createApi(baseUrl = ''): RecvrdApi {
       request<TrackStats>(
         `/api/tracks/${encodeURIComponent(provider)}/${encodeURIComponent(trackId)}/stats`,
       ),
+    mediaUrl: (provider, trackId, formatId) => {
+      const base = `/api/tracks/${encodeURIComponent(provider)}/${encodeURIComponent(trackId)}/media`;
+      return formatId ? `${base}?format=${encodeURIComponent(formatId)}` : base;
+    },
+    cacheMedia: (provider, trackId, formatId) => {
+      const base = `/api/tracks/${encodeURIComponent(provider)}/${encodeURIComponent(trackId)}/cache`;
+      const url = formatId ? `${base}?format=${encodeURIComponent(formatId)}` : base;
+      return post<OkResponse>(url, {});
+    },
     setTrackLike: (provider, trackId, liked) =>
       request<OkResponse>(
         `/api/tracks/${encodeURIComponent(provider)}/${encodeURIComponent(trackId)}/like`,

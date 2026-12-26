@@ -5,6 +5,7 @@ import LibraryView from './LibraryView.svelte';
 import { AppStore } from '../store.svelte';
 import {
   makeApi,
+  makeFormattedTrack,
   makeLocalPlaylist,
   makePlaylist,
   makePlaylistDetail,
@@ -356,6 +357,31 @@ describe('LibraryView', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await tick();
     expect(api.removeLocalPlaylistTrack).toHaveBeenCalledWith('lp1', 0);
+  });
+
+  it('selects the default podcast format and plays a video format in the dialog', async () => {
+    const api = makeApi();
+    const store = new AppStore(api);
+    const track = makeFormattedTrack('v1', { title: 'Episode 1' });
+    const playlist = makePlaylist('feed1', { name: 'Video Show', subtitle: 'RSS' });
+    store.view = { kind: 'playlist', provider: 'rss', id: 'feed1', name: 'Video Show' };
+    store.playlist = makePlaylistDetail(playlist, [track]);
+    store.playlists = [playlist];
+    const { container } = render(LibraryView, { props: { store } });
+
+    const select = screen.getByLabelText('Podcast format');
+    expect(select).toHaveValue('audio');
+    await fireEvent.change(select, { target: { value: 'video' } });
+    expect(store.podcastFormat).toBe('video');
+
+    await fireEvent.contextMenu(container.querySelectorAll('.row')[0]);
+    await fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Play Full HD Video' }),
+    );
+    await tick();
+    expect(store.videoOpen).toBe(true);
+    expect(store.videoUrl).toBe('/api/tracks/rss/v1/media?format=video-1080p');
+    expect(api.playTrack).not.toHaveBeenCalled();
   });
 
   it('checks like capability per track in a local playlist', async () => {

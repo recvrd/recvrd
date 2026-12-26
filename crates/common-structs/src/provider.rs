@@ -13,6 +13,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::track::TrackSource;
+
 /// A music provider. Local files are the default when configured.
 /// RSS is next. TIDAL is the last provider.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -134,11 +136,11 @@ impl FromStr for ProviderId {
     }
 }
 
-/// The audio file extensions the daemon can download and play.
-/// YouTube tracks use `mp4`. RSS enclosures use the extension of
-/// the enclosure. The download manager and the playback service
-/// both use this list, so they agree on the file for a track.
-pub const AUDIO_EXTENSIONS: [&str; 6] = ["mp4", "mp3", "m4a", "ogg", "flac", "wav"];
+/// The media file extensions the daemon can download and play.
+/// YouTube tracks use `mp4`. RSS and Podverse tracks use the format
+/// extension. The download manager and the playback service both use
+/// this list, so they agree on the file for a track.
+pub const AUDIO_EXTENSIONS: [&str; 7] = ["mp4", "mp3", "m4a", "ogg", "flac", "wav", "webm"];
 
 /// Error for a provider name that has no variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +227,20 @@ impl TrackKey {
             .iter()
             .map(|extension| self.download_file(downloads_dir, extension))
             .find(|path| path.is_file())
+    }
+
+    /// The cached file for the selected source format. A source with a
+    /// known extension does not match a file with another extension.
+    pub fn existing_file_for_source(
+        &self,
+        downloads_dir: &Path,
+        source: Option<&TrackSource>,
+    ) -> Option<PathBuf> {
+        if let Some(extension) = source.and_then(TrackSource::extension) {
+            let path = self.download_file(downloads_dir, extension);
+            return path.is_file().then_some(path);
+        }
+        self.existing_audio_file(downloads_dir)
     }
 
     /// The cover file for this track below the covers directory:

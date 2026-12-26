@@ -131,11 +131,13 @@ provider parses feeds with `quick-xml`, stores feed URLs with ETags and
 Last-Modified values in `rss-feeds.json`, and refreshes with conditional
 GETs. An episode ID is the first 32 hex characters of the SHA-256 hash
 of its GUID or enclosure URL, so a refresh never duplicates an episode.
-Enclosures download through the same manager as YouTube tracks, with
-the extension from the enclosure MIME type or URL suffix: `mp3`, `m4a`,
-`ogg` or `flac`. Playback decodes them with rodio. RSS feeds are
-read-only: playlist edits stay on YouTube. The daemon refreshes all
-feeds at startup and exposes feed management at `/api/rss/feeds`.
+Enclosures download through the same manager as YouTube tracks. The
+extension comes from the MIME type or URL suffix: `mp3`, `m4a`, `ogg`,
+`flac`, `mp4` or `webm`. The provider also reads `podcast:alternateEnclosure`
+and its `podcast:source` URI. An episode with several formats exposes a
+`formats` list. Playback decodes audio with rodio. The web UI renders video.
+RSS feeds are read-only: playlist edits stay on YouTube. The daemon refreshes
+all feeds at startup and exposes feed management at `/api/rss/feeds`.
 
 ## Podverse provider
 
@@ -145,10 +147,11 @@ Search uses the instance's Podcast Index proxy and keeps only `music` feeds.
 A search result carries a Podcast Index ID, so the provider resolves it to
 the Podverse channel ID before it reads the items. The provider adds a
 `TrackSource` with the enclosure URL, MIME type, byte length and media kind.
-It also adds `TrackMetadata` with the channel, feed, publication and season
-fields. `GET /api/tracks/podverse/{track_id}` returns the full item
-description. The provider is hidden unless `podverse.base_url` is set.
-Podverse channels are read-only.
+It maps every item enclosure and enclosure source to a `MediaFormat`. It also
+adds `TrackMetadata` with the channel, feed, publication and season fields.
+`GET /api/tracks/podverse/{track_id}` returns the full item description. The
+provider is hidden unless `podverse.base_url` is set. Podverse channels are
+read-only.
 
 ## TIDAL provider
 
@@ -201,6 +204,14 @@ A local playlist play replaces the queue and starts the first playable track.
 The daemon skips tracks from unconfigured providers and missing local files. In
 offline mode, it also skips uncached remote tracks. Each track uses its provider
 playback mode.
+
+Audio formats play through the daemon audio output. Video formats play in the
+web UI. `GET /api/tracks/{provider}/{track_id}/media` serves a cached file with
+HTTP Range support or redirects to the remote source. The media route is the
+base for video playback, live TV streams and HDHomeRun DVR files. A track
+format has a stable ID, a label, a source, a media kind and optional quality
+fields. The daemon keeps queue, history and audio state. The browser owns
+video rendering.
 
 Offline mode changes queue behavior. While it is on, the service only starts
 cached tracks. It skips an uncached track like a failed download. When the mode
