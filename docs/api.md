@@ -425,7 +425,12 @@ Set `tidal.client_id` and `tidal.client_secret` in `config.toml` to enable
 the provider. The environment names are `RECVRD_TIDAL_CLIENT_ID`,
 `RECVRD_TIDAL_CLIENT_SECRET` and `RECVRD_TIDAL_QUALITY`. Recvrd ships no
 default pair. Quality accepts `LOW`, `HIGH` and `LOSSLESS`. The default is
-`LOSSLESS`.
+`LOSSLESS`. TIDAL can serve a lower tier than requested. The daemon logs
+the served tier and plays the returned manifest.
+
+The device login endpoint accepts only a limited-input-device client. A
+TIDAL developer portal app is not a limited-input-device client. Its pair
+fails at login.
 
 The provider uses the unofficial TIDAL v1 API. The official developer
 platform allows playback only through the official player SDK. A developer

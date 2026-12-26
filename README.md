@@ -198,8 +198,14 @@ quality = "LOSSLESS"
 `RECVRD_TIDAL_CLIENT_ID`, `RECVRD_TIDAL_CLIENT_SECRET` and
 `RECVRD_TIDAL_QUALITY` override the file values. Keep the secret out of a
 shared file. Quality accepts `LOW`, `HIGH` and `LOSSLESS`. The default is
-`LOSSLESS`. Select TIDAL in the web UI and log in with the device code.
-The session survives a daemon restart. Log out from the same banner.
+`LOSSLESS`. TIDAL can serve a lower tier than requested without an error.
+The daemon logs the served tier and plays it. Select TIDAL in the web UI
+and log in with the device code. The session survives a daemon restart.
+Log out from the same banner.
+
+The device login endpoint accepts only a limited-input-device client. A
+TIDAL developer portal app is not a limited-input-device client. Its pair
+fails at login. Use a client pair for a limited-input-device app.
 
 The provider uses the unofficial TIDAL v1 API. The official developer
 platform allows playback only through the official player SDK. It has no

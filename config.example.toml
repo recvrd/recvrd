@@ -60,11 +60,14 @@ cache_limit_mb = 10240
 
 # TIDAL provider. The provider is hidden until you set both
 # credential values and log in. Recvrd ships no default pair. You
-# supply your own client ID and secret. Keep them out of a shared
-# file. A developer portal pair may read the catalog and still fail
-# at playback. Quality accepts "LOW", "HIGH", and "LOSSLESS". The
-# default is "LOSSLESS". TIDAL audio streams only. It never enters
-# the download cache, and it does not play in offline mode.
+# supply your own client ID and secret. The device login accepts
+# only a limited-input-device client. A TIDAL developer portal app
+# is not a limited-input-device client. Keep the secret out of a
+# shared file. A developer portal pair may read the catalog and
+# still fail at playback. Quality accepts "LOW", "HIGH", and
+# "LOSSLESS". The default is "LOSSLESS". TIDAL can serve a lower
+# tier than requested. TIDAL audio streams only. It never enters the
+# download cache, and it does not play in offline mode.
 # [tidal]
 # client_id = "your-client-id"
 # client_secret = "your-client-secret"

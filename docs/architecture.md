@@ -155,7 +155,9 @@ is hidden until both values are set. Construction reads the saved session
 file and makes no network call. The first login, catalog or play call
 reaches the network.
 
-Login uses the OAuth device flow. The daemon polls TIDAL while the user
+Login uses the OAuth device flow. The device login endpoint accepts only
+a limited-input-device client. A TIDAL developer portal app is not a
+limited-input-device client. The daemon polls TIDAL while the user
 approves the code. The refresh token lives in the state directory with
 owner-only permissions. A token refresh rewrites the session file.
 
@@ -167,9 +169,10 @@ favorite track.
 A TIDAL track carries no stream source. Stream URLs expire. The playback
 service asks the provider for a fresh source at play time. Queue state
 and local playlists never hold a signed URL. Quality defaults to
-`LOSSLESS` and falls back to a lower tier. Hi-res DASH playback is later
-work. TIDAL audio never enters the download cache. Offline mode refuses
-TIDAL tracks.
+`LOSSLESS` and falls back to a lower tier. TIDAL can choose a lower tier
+without an error. The daemon logs the served tier. Hi-res DASH playback
+is later work. TIDAL audio never enters the download cache. Offline mode
+refuses TIDAL tracks.
 
 ## Playback
 

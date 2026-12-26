@@ -61,6 +61,102 @@ RECVRD_HEADERS="$HOME/.config/recvrd/headers.txt" \
 Never commit `headers.txt`, `account_id.txt` or derived cookies. The repository
 root `headers.txt` is already gitignored.
 
+### TIDAL live check
+
+TIDAL login and playback need a real account and a limited-input-device
+client pair. They stay manual. Use a spare port and isolated XDG
+directories during the check. This keeps the main daemon state untouched.
+The daemon still needs a valid YouTube headers file at startup.
+
+Build the daemon and the web UI:
+
+```sh
+nix develop
+just web-install
+just web-check
+```
+
+Create a private environment file for the check. Set the TIDAL client ID,
+client secret and an isolated directory. Never commit this file.
+
+```sh
+mkdir -p /tmp/recvrd-tidal
+cat > /tmp/recvrd-tidal/test.env <<'EOF'
+export RECVRD_TIDAL_CLIENT_ID=...
+export RECVRD_TIDAL_CLIENT_SECRET=...
+export RECVRD_TIDAL_QUALITY=LOSSLESS
+export RECVRD_HEADERS="$HOME/.config/recvrd/headers.txt"
+export XDG_CONFIG_HOME=/tmp/recvrd-tidal/config
+export XDG_CACHE_HOME=/tmp/recvrd-tidal/cache
+export XDG_DATA_HOME=/tmp/recvrd-tidal/data
+export XDG_STATE_HOME=/tmp/recvrd-tidal/state
+EOF
+chmod 600 /tmp/recvrd-tidal/test.env
+. /tmp/recvrd-tidal/test.env
+mkdir -p "$XDG_CONFIG_HOME/recvrd"
+echo 'dbus = false' > "$XDG_CONFIG_HOME/recvrd/config.toml"
+```
+
+The config sets `dbus = false` to avoid a second MPRIS player. Start the
+daemon in the repository root:
+
+```sh
+cargo run -p recvrd -- serve --port 18080
+```
+
+Start the device login:
+
+```sh
+curl -X POST http://127.0.0.1:18080/api/providers/tidal/login
+```
+
+The response carries `verification_url` and `user_code`. Open the link and
+enter the code. Poll the status route until it reports `logged_in`:
+
+```sh
+curl http://127.0.0.1:18080/api/providers/tidal/login
+```
+
+Check that `$XDG_STATE_HOME/recvrd/tidal-session.json` has owner-only
+permissions. Restart the daemon and confirm that the status stays
+`logged_in`.
+
+Search and copy one track object from the response:
+
+```sh
+curl 'http://127.0.0.1:18080/api/search?provider=tidal&q=Radiohead'
+```
+
+Wrap the track in a `{"track": ...}` body and play it:
+
+```sh
+curl -X POST http://127.0.0.1:18080/api/play/track \
+  -H 'content-type: application/json' -d @play.json
+curl http://127.0.0.1:18080/api/status
+```
+
+Confirm that `playback.state` is `playing` and `playback.source_kind` is
+`stream`. Confirm that audio starts. Test seek, pause, resume and next. Check
+that no TIDAL file enters the download cache:
+
+```sh
+find "$XDG_CACHE_HOME/recvrd/downloads" -type f
+```
+
+A Premium account returns `HIGH` when `LOSSLESS` is requested. The log
+reports the served tier. On a plan that allows lossless, confirm FLAC
+playback at `LOSSLESS`.
+
+Enable offline mode and try to play the track again. The request must fail
+with status 409.
+
+```sh
+curl -X PUT http://127.0.0.1:18080/api/offline \
+  -H 'content-type: application/json' -d '{"enabled": true}'
+curl -X POST http://127.0.0.1:18080/api/play/track \
+  -H 'content-type: application/json' -d @play.json
+```
+
 ### Fixtures and mocks
 
 Current offline coverage is in `crates/ytpapi2`, `crates/provider-youtube`,
@@ -82,8 +178,8 @@ Current offline coverage is in `crates/ytpapi2`, `crates/provider-youtube`,
   call a live instance.
 - `provider-tidal` tests use a local mock for device login, search,
   playlists, favorites, likes, manifest parsing and quality fallback.
-  They do not call TIDAL. Live login and playback need a real account
-  and stay manual.
+  They do not call TIDAL. See [TIDAL live check](#tidal-live-check) for
+  the manual check.
 - `recvrd-core` tests cover auth/config/paths, queue transitions,
   repeat/shuffle restoration, download-failure handling, playback position,
   streaming mode selection, stream-failure fallback, settings file loading,

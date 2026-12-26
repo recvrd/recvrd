@@ -144,10 +144,11 @@ an optional `RECVRD_PODVERSE_TOKEN`. Do not put the token in a world-readable
 file.
 
 To enable the TIDAL provider, set `RECVRD_TIDAL_CLIENT_ID` and
-`RECVRD_TIDAL_CLIENT_SECRET` with your own credentials. Recvrd ships no
-default pair. Do not put the secret in a world-readable file. Log in from
-the web UI after the daemon starts. The session file lives in the state
-directory with owner-only permissions.
+`RECVRD_TIDAL_CLIENT_SECRET` with your own limited-input-device client
+credentials. A TIDAL developer portal app is not a limited-input-device
+client. Recvrd ships no default pair. Do not put the secret in a
+world-readable file. Log in from the web UI after the daemon starts. The
+session file lives in the state directory with owner-only permissions.
 
 Playback modes are chosen at runtime with
 `PUT /api/providers/{provider}/playback` and saved in
