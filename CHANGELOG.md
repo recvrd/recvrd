@@ -34,6 +34,11 @@
 
 ### Fixed
 
+- Coalesce download progress events and stop publishing a queue snapshot for
+  each progress update. Space SSE snapshot resends for slow clients. Remove
+  `.part` files when a download stops.
+- Limit automatic downloads to the current track and the next track. Enforce
+  the cache limit for queued tracks and keep only the current track.
 - Start remote streams without blocking the Tokio runtime. Slow network
   setup no longer fails with an audio start timeout.
 - Keep signed stream URLs, read chunks and TIDAL API bodies out of the

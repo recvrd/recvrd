@@ -2,8 +2,11 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// Minimum gap between intermediate download progress events.
+const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(500);
 
 use async_trait::async_trait;
 use database::YTLocalDatabase;
@@ -166,6 +169,15 @@ impl DownloadManager {
         self.statuses.lock().unwrap().clear();
     }
 
+    /// Remove recorded statuses for the given tracks, for example after
+    /// cache eviction deleted their files.
+    pub fn clear_statuses(&self, keys: &[TrackKey]) {
+        let mut statuses = self.statuses.lock().unwrap();
+        for key in keys {
+            statuses.remove(key);
+        }
+    }
+
     fn take(&self) -> Option<Track> {
         self.download_list.lock().unwrap().pop_front()
     }
@@ -314,15 +326,40 @@ impl DownloadManager {
 
         let _ = std::fs::remove_file(&audio);
         let _ = std::fs::remove_file(&part);
+        let _part_guard = PartGuard { path: part.clone() };
 
+        // Start already sent Downloading(1). Coalesce the per-chunk
+        // progress callbacks so a fast download cannot flood the event
+        // bus: skip repeated percentages, throttle intermediate updates,
+        // and always report the final percentage.
+        let progress_state = Mutex::new((Some(1usize), None::<Instant>));
         let mut attempt = 0;
         loop {
             let reporter = {
                 let manager = self;
                 let key = key.clone();
                 let s = s.clone();
+                let progress_state = &progress_state;
                 move |progress: usize| {
-                    let status = MusicDownloadStatus::Downloading(progress.min(100));
+                    let percent = progress.min(100);
+                    if percent == 0 {
+                        return;
+                    }
+                    let mut state = progress_state.lock().unwrap();
+                    if state.0 == Some(percent) {
+                        return;
+                    }
+                    let now = Instant::now();
+                    if percent < 100
+                        && let Some(last) = state.1
+                        && now.duration_since(last) < PROGRESS_MIN_INTERVAL
+                    {
+                        return;
+                    }
+                    state.0 = Some(percent);
+                    state.1 = Some(now);
+                    drop(state);
+                    let status = MusicDownloadStatus::Downloading(percent);
                     manager.set_status(&key, status);
                     s(DownloadManagerMessage::VideoStatusUpdate(
                         key.clone(),
@@ -440,6 +477,19 @@ struct InDownloadGuard<'a> {
 impl Drop for InDownloadGuard<'_> {
     fn drop(&mut self) {
         self.manager.in_download.lock().unwrap().remove(&self.key);
+    }
+}
+
+/// Remove an unfinished `.part` file when a download task stops or is
+/// aborted. A completed download renames the file before this guard
+/// drops, so the cleanup is a no-op on success.
+struct PartGuard {
+    path: PathBuf,
+}
+
+impl Drop for PartGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -642,6 +692,49 @@ mod tests {
             message,
             DownloadManagerMessage::VideoStatusUpdate(_, MusicDownloadStatus::Downloaded)
         )));
+    }
+
+    #[tokio::test]
+    async fn download_progress_coalesces_repeated_percentages() {
+        let _guard = serial().await;
+        let dir = tempdir().unwrap();
+        let body = "out=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift 2;; *) shift;; esac; done\ni=0\nwhile [ $i -lt 100 ]; do echo 'download: 50.0%'; i=$((i+1)); done\necho fake-audio > \"$out\"\necho 'download:100.0%'";
+        let path = script(dir.path(), body);
+        let (manager, _downloads) = manager(&dir, path, 0);
+        let (handler, messages) = collector();
+
+        assert!(manager.start_download(song("dQw4w9WgXcQ"), handler).await);
+        let messages = messages.lock().unwrap();
+        let progress: Vec<_> = messages
+            .iter()
+            .filter(|message| {
+                matches!(
+                    message,
+                    DownloadManagerMessage::VideoStatusUpdate(
+                        _,
+                        MusicDownloadStatus::Downloading(_)
+                    )
+                )
+            })
+            .collect();
+        assert_eq!(
+            progress.len(),
+            3,
+            "expected start, 50 and 100 only: {progress:?}"
+        );
+        assert_eq!(
+            progress
+                .iter()
+                .filter(|message| matches!(
+                    message,
+                    DownloadManagerMessage::VideoStatusUpdate(
+                        _,
+                        MusicDownloadStatus::Downloading(50)
+                    )
+                ))
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -926,8 +1019,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
 
-        let size = fs::metadata(&part).unwrap().len();
         tokio::time::sleep(Duration::from_millis(500)).await;
-        assert_eq!(fs::metadata(&part).unwrap().len(), size);
+        assert!(
+            !part.exists(),
+            "canceling a download must remove its part file"
+        );
     }
 }

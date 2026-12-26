@@ -695,6 +695,35 @@ impl<S: AudioSink> PlaybackService<S> {
         }
     }
 
+    /// Tracks to cache ahead: the current track and the following queue
+    /// items that use a download mode, up to `limit`. The daemon calls
+    /// this instead of queueing an entire playlist, so a large feed
+    /// cannot trigger hundreds of downloads.
+    pub fn download_window(&self, limit: usize) -> Vec<Track> {
+        if self.offline
+            || limit == 0
+            || (self.status == PlaybackStatus::Stopped && !self.pending_start)
+        {
+            return Vec::new();
+        }
+        let Some(current) = self.queue.current_index() else {
+            return Vec::new();
+        };
+        self.queue
+            .items()
+            .iter()
+            .skip(current)
+            .map(|item| &item.track)
+            .filter(|track| {
+                track.provider != ProviderId::Local
+                    && track.provider != ProviderId::Tidal
+                    && self.settings.mode(track.provider) != PlaybackMode::Stream
+            })
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
     pub fn events(&self) -> EventBus {
         self.events.clone()
     }
@@ -1434,11 +1463,12 @@ impl<S: AudioSink> PlaybackService<S> {
         key: &TrackKey,
         status: common_structs::MusicDownloadStatus,
     ) {
-        self.queue.set_download_status(key, status);
-        self.events.publish(CoreEvent::DownloadStatus {
-            track_id: key.clone(),
-            status,
-        });
+        if self.queue.set_download_status(key, status) {
+            self.events.publish(CoreEvent::DownloadStatus {
+                track_id: key.clone(),
+                status,
+            });
+        }
         if status == common_structs::MusicDownloadStatus::Downloaded
             && self.pending_start
             && self
@@ -1448,9 +1478,7 @@ impl<S: AudioSink> PlaybackService<S> {
         {
             self.pending_start = false;
             let _ = self.start_current().await;
-            return;
         }
-        self.publish_queue();
     }
 
     async fn start_current(&mut self) -> Result<(), PlaybackError> {
@@ -2608,7 +2636,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn download_status_is_published() {
+    async fn download_status_is_published_without_a_queue_snapshot() {
         let mut service = service();
         service.play_playlist(tracks(1)).await.unwrap();
         let (_, mut events) = service.events().subscribe();
@@ -2620,10 +2648,50 @@ mod tests {
             .await;
         let event = events.try_recv().unwrap();
         assert!(matches!(event.event, CoreEvent::DownloadStatus { .. }));
+        assert!(
+            events.try_recv().is_err(),
+            "download progress must not publish a full queue snapshot"
+        );
         assert_eq!(
             service.queue_snapshot().items[0].download,
             MusicDownloadStatus::Downloaded
         );
+    }
+
+    #[tokio::test]
+    async fn download_status_skips_unchanged_updates() {
+        let mut service = service();
+        service.play_playlist(tracks(1)).await.unwrap();
+        service
+            .set_download_status(
+                &TrackKey::youtube("video-0"),
+                MusicDownloadStatus::Downloading(50),
+            )
+            .await;
+        let (_, mut events) = service.events().subscribe();
+        service
+            .set_download_status(
+                &TrackKey::youtube("video-0"),
+                MusicDownloadStatus::Downloading(50),
+            )
+            .await;
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn download_window_is_bounded_to_current_and_next() {
+        let mut service = service();
+        service.play_playlist(tracks(5)).await.unwrap();
+        assert_eq!(
+            service
+                .download_window(2)
+                .into_iter()
+                .map(|track| track.track_id)
+                .collect::<Vec<_>>(),
+            vec!["video-0", "video-1"]
+        );
+        service.stop();
+        assert!(service.download_window(2).is_empty());
     }
 
     #[tokio::test]

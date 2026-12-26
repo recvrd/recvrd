@@ -142,6 +142,13 @@ impl EventBus {
             match &event {
                 CoreEvent::Playback(playback) => snapshot.playback = playback.clone(),
                 CoreEvent::Queue(queue) => snapshot.queue = queue.clone(),
+                CoreEvent::DownloadStatus { track_id, status } => {
+                    for item in &mut snapshot.queue.items {
+                        if item.track.key() == *track_id {
+                            item.download = *status;
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -184,6 +191,34 @@ mod tests {
         assert_eq!(envelope.id, 1);
         assert!(matches!(envelope.event, CoreEvent::Playback(_)));
         assert_eq!(bus.publish(CoreEvent::LibraryChanged), 2);
+    }
+
+    #[test]
+    fn download_status_updates_snapshot_queue() {
+        let track = crate::model::Track {
+            provider: common_structs::ProviderId::Youtube,
+            track_id: "video-0".to_string(),
+            ..Default::default()
+        };
+        let bus = EventBus::new(Snapshot {
+            queue: crate::model::QueueSnapshot {
+                items: vec![crate::model::QueueItem {
+                    track,
+                    download: MusicDownloadStatus::NotDownloaded,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        bus.publish(CoreEvent::DownloadStatus {
+            track_id: common_structs::TrackKey::youtube("video-0"),
+            status: MusicDownloadStatus::Downloading(50),
+        });
+        let snapshot = bus.snapshot();
+        assert_eq!(
+            snapshot.queue.items[0].download,
+            MusicDownloadStatus::Downloading(50)
+        );
     }
 
     #[test]

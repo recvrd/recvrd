@@ -59,6 +59,27 @@ use provider_youtube::AUTH_EXPIRED_MESSAGE;
 /// Longest wait for open connections after a shutdown signal.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Minimum time between full snapshot resends to one lagging SSE client.
+const SNAPSHOT_RESEND_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct SnapshotBackoff {
+    next_allowed: Option<Instant>,
+}
+
+impl SnapshotBackoff {
+    /// Return how long to wait before the next snapshot resend and reserve
+    /// the following slot. This bounds a slow client to one resend per
+    /// interval.
+    fn reserve(&mut self, now: Instant) -> Duration {
+        let wait = self
+            .next_allowed
+            .map_or(Duration::ZERO, |at| at.saturating_duration_since(now));
+        self.next_allowed = Some(now + wait + SNAPSHOT_RESEND_INTERVAL);
+        wait
+    }
+}
+
 pub struct AppState<S: AudioSink + Send + 'static> {
     started_at: Instant,
     auth: AuthStatus,
@@ -1198,23 +1219,12 @@ async fn play_local_playlist<S: AudioSink + Send + 'static>(
     if tracks.is_empty() {
         return Err(ApiFailure::bad_request("playlist has no playable tracks"));
     }
-    let downloads: Vec<_> = if offline {
-        Vec::new()
-    } else {
-        tracks
-            .iter()
-            .filter(|track| {
-                track.provider != ProviderId::Local
-                    && state.settings.mode(track.provider) != PlaybackMode::Stream
-            })
-            .cloned()
-            .collect()
-    };
     let mut playback = state.playback.lock().await;
     playback
         .play_playlist(tracks)
         .await
         .map_err(playback_failure)?;
+    let downloads = playback.download_window(2);
     if !downloads.is_empty() {
         state.downloads.queue_playlist(&downloads);
     }
@@ -2225,19 +2235,14 @@ async fn play_playlist<S: AudioSink + Send + 'static>(
         return Err(ApiFailure::bad_request("playlist has no tracks"));
     }
     let tracks: Vec<_> = tracks.into_iter().map(core_track).collect();
-    let mode = state.settings.mode(provider);
     let mut playback = state.playback.lock().await;
     playback
-        .play_playlist(tracks.clone())
+        .play_playlist(tracks)
         .await
         .map_err(playback_failure)?;
-    if !offline && mode != PlaybackMode::Stream {
-        let download_tracks: Vec<_> = tracks
-            .iter()
-            .filter(|track| track.provider != ProviderId::Local)
-            .cloned()
-            .collect();
-        state.downloads.queue_playlist(&download_tracks);
+    let downloads = playback.download_window(2);
+    if !downloads.is_empty() {
+        state.downloads.queue_playlist(&downloads);
     }
     Ok(Json(status_from_parts(
         &state,
@@ -2637,6 +2642,7 @@ async fn events<S: AudioSink + Send + 'static>(
         // The first tick of an interval completes immediately; consume it
         // so the first heartbeat is 15 s after the stream starts.
         heartbeat.tick().await;
+        let mut snapshot_backoff = SnapshotBackoff::default();
         loop {
             tokio::select! {
                 _ = wait_for_shutdown(shutdown.clone()) => break,
@@ -2661,10 +2667,15 @@ async fn events<S: AudioSink + Send + 'static>(
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
                         // The client missed events it can no longer replay.
-                        // Resend a fresh snapshot instead of leaving it
-                        // silently behind; the snapshot's id is the newest
-                        // published id, so replay after a reconnect stays
-                        // consistent.
+                        // Space snapshot resends so a slow client cannot make
+                        // the daemon serialize full queues in a tight loop.
+                        let wait = snapshot_backoff.reserve(Instant::now());
+                        if !wait.is_zero() {
+                            tokio::select! {
+                                _ = wait_for_shutdown(shutdown.clone()) => break,
+                                _ = tokio::time::sleep(wait) => {}
+                            }
+                        }
                         log::warn!("SSE client lagged by {count} events; resending snapshot");
                         let fresh = stream_state.events.snapshot();
                         let fresh_status =
@@ -6417,6 +6428,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn play_playlist_queues_only_a_bounded_download_window() {
+        let downloads = Arc::new(MockDownloads::default());
+        let music = Arc::new(MockMusicApi {
+            playlist_tracks: Some(
+                (1..=5)
+                    .map(|index| track(&format!("video-{index}")))
+                    .collect(),
+            ),
+            ..Default::default()
+        });
+        let (base, server) =
+            start_server(test_state_with_downloads(music, downloads.clone())).await;
+        let response = reqwest::Client::new()
+            .post(format!("{base}/api/play/playlist"))
+            .json(&PlayPlaylistRequest {
+                playlist_id: "p1".to_string(),
+                provider: ProviderId::Youtube,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let status: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(status["queue_length"], 5);
+        assert_eq!(
+            downloads.playlists.lock().unwrap()[0],
+            vec!["video-1".to_string(), "video-2".to_string()]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn retry_download_accepts_known_tracks_and_rejects_unknown() {
         let downloads = Arc::new(MockDownloads {
             retryable: true,
@@ -6585,6 +6628,25 @@ mod tests {
         assert_eq!(live["event"]["type"], "playback");
         assert_eq!(live["event"]["playback"]["volume"], 80);
         server.abort();
+    }
+
+    #[test]
+    fn snapshot_backoff_spaces_lag_resends() {
+        let start = Instant::now();
+        let mut backoff = SnapshotBackoff::default();
+        assert_eq!(backoff.reserve(start), Duration::ZERO);
+        assert_eq!(
+            backoff.reserve(start + Duration::from_millis(100)),
+            Duration::from_millis(900)
+        );
+        assert_eq!(
+            backoff.reserve(start + Duration::from_millis(500)),
+            Duration::from_millis(1500)
+        );
+        assert_eq!(
+            backoff.reserve(start + Duration::from_secs(5)),
+            Duration::ZERO
+        );
     }
 
     #[tokio::test]

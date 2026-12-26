@@ -103,12 +103,15 @@ to the upstream `com/ccgauche/ytermusic` headers file with a warning.
 The daemon owns a `DownloadManager` with `parallel_downloads` workers. In
 `download` mode, playing a playlist or track and enqueueing a track records the
 metadata and adds the audio to the download queue for providers that support
-downloads (YouTube Music, RSS and Podverse). `stream` mode, TIDAL and Local
-files never queue downloads. Playback waits for the cache file to appear and
-starts automatically when the manager emits `Downloaded`; failures skip to the
-next track and surface an error event. When playback needs a download for the
-current track, the daemon queues it lazily. `/api/status` reports
-queued/active/completed/retrying/failed counts, and `/api/downloads/retry`
+downloads (YouTube Music, RSS and Podverse). Playing a playlist pre-caches only
+the current track and the next track. The daemon queues later tracks as
+playback advances, so a large feed does not start hundreds of downloads.
+`stream` mode, TIDAL and Local files never queue downloads. Playback waits for
+the cache file to appear and starts automatically when the manager emits
+`Downloaded`; failures skip to the next track and surface an error event. The
+manager coalesces download progress updates and the playback service publishes
+one `DownloadStatus` event per change without a full queue snapshot. `/api/status`
+reports queued/active/completed/retrying/failed counts, and `/api/downloads/retry`
 re-queues a failed track. The web UI and MCP proxy never download directly.
 
 ## Playlist edits
@@ -244,7 +247,8 @@ the web UI and MCP proxy.
   without waiting for the event stream.
 - SSE: an initial snapshot followed by playback, queue, download, track-ended,
   error and library events. Event ids are monotonic and a 256-event ring
-  supports `Last-Event-ID` replay; stale clients get a fresh snapshot.
+  supports `Last-Event-ID` replay; stale clients get a fresh snapshot. Snapshot
+  resends for one lagging client are spaced by at least one second.
 - Handler errors use one JSON envelope. Framework-level rejections (unknown
   routes, unsupported methods and malformed JSON or query strings) keep their
   standard status codes and may have plain-text or empty bodies. The API is

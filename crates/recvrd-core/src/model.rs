@@ -494,19 +494,23 @@ impl Queue {
         }
     }
 
-    pub fn set_download_status(&mut self, key: &TrackKey, status: MusicDownloadStatus) {
+    pub fn set_download_status(&mut self, key: &TrackKey, status: MusicDownloadStatus) -> bool {
+        let mut changed = false;
         for item in &mut self.items {
-            if item.track.key() == *key {
+            if item.track.key() == *key && item.download != status {
                 item.download = status;
+                changed = true;
             }
         }
         if let Some(original) = &mut self.original {
             for item in original {
-                if item.track.key() == *key {
+                if item.track.key() == *key && item.download != status {
                     item.download = status;
+                    changed = true;
                 }
             }
         }
+        changed
     }
 
     /// Mark every queued track as not downloaded, except the kept

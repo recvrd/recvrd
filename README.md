@@ -156,8 +156,9 @@ defaults. CLI flags and environment variables override the config file:
 with the file path; they are never silently replaced with defaults.
 
 `cache_limit_mb` caps the download cache (default 10240 MiB, 0 disables). When
-it is exceeded, the oldest complete downloads are evicted, keeping the current
-queue. The cover cache has its own `cover_cache_mb` limit.
+it is exceeded, the oldest complete downloads are evicted, keeping only the
+current track. Queued tracks can be downloaded again when playback reaches
+them. The cover cache has its own `cover_cache_mb` limit.
 
 To enable the local-files provider, add a `[local]` table with a music
 directory. The provider is hidden from `/api/providers` when the table is

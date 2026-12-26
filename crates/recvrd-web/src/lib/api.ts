@@ -368,6 +368,20 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(1)} ${units[unit]}`;
 }
 
+export function downloadStatusEqual(a: DownloadStatus, b: DownloadStatus): boolean {
+  if (a.state !== b.state) return false;
+  switch (a.state) {
+    case 'downloading':
+      return b.state === 'downloading' && a.progress === b.progress;
+    case 'retrying':
+      return b.state === 'retrying' && a.attempt === b.attempt;
+    case 'failed':
+      return b.state === 'failed' && a.message === b.message;
+    default:
+      return true;
+  }
+}
+
 export function downloadLabel(status: DownloadStatus): string {
   switch (status.state) {
     case 'downloading':
