@@ -1,9 +1,51 @@
 //! HTTP client for the Podverse music API.
 
 use reqwest::Url;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use std::time::Duration;
 use thiserror::Error;
+
+/// A JSON scalar that can be a string or a number.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Scalar {
+    Text(String),
+    Unsigned(u64),
+    Signed(i64),
+    Float(f64),
+    Bool(bool),
+}
+
+impl Scalar {
+    fn into_string(self) -> String {
+        match self {
+            Self::Text(value) => value,
+            Self::Unsigned(value) => value.to_string(),
+            Self::Signed(value) => value.to_string(),
+            Self::Float(value) => value.to_string(),
+            Self::Bool(value) => value.to_string(),
+        }
+    }
+}
+
+fn deserialize_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<Scalar>::deserialize(deserializer)?;
+    Ok(value.map(Scalar::into_string))
+}
+
+fn deserialize_opt_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    let Some(value) = deserialize_opt_string(deserializer)? else {
+        return Ok(None);
+    };
+    value.parse::<u32>().map(Some).map_err(D::Error::custom)
+}
 
 /// Maximum pages to fetch for one channel. This guards against
 /// an instance that repeats a non-empty page without end.
@@ -232,8 +274,16 @@ pub struct ItemAbout {
 pub struct Enclosure {
     #[serde(default, rename = "type")]
     pub mime: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
     pub length: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
+    pub bitrate: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub codecs: Option<String>,
     #[serde(default)]
     pub item_enclosure_sources: Vec<EnclosureSource>,
 }

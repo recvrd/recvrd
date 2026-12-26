@@ -18,6 +18,25 @@ pub struct Feed {
     pub episodes: Vec<Episode>,
 }
 
+/// One alternate media enclosure for an episode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeEnclosure {
+    pub url: String,
+    pub mime: String,
+    pub length: Option<u64>,
+    pub title: Option<String>,
+    pub bitrate: Option<u32>,
+    pub height: Option<u32>,
+    pub codecs: Option<String>,
+}
+
+impl EpisodeEnclosure {
+    /// The cache extension for this enclosure.
+    pub fn extension(&self) -> Option<&'static str> {
+        extension_for_enclosure(&self.mime, &self.url)
+    }
+}
+
 /// One feed episode. The identity is the episode GUID, or the
 /// enclosure URL when the feed has no GUID. The identity never
 /// changes for one episode, so a refresh cannot duplicate it.
@@ -30,11 +49,12 @@ pub struct Episode {
     pub enclosure_url: String,
     pub enclosure_type: String,
     pub enclosure_length: Option<u64>,
+    pub alternates: Vec<EpisodeEnclosure>,
     pub cover_url: Option<String>,
 }
 
 impl Episode {
-    /// The audio extension for this enclosure, from its MIME type
+    /// The media extension for this enclosure, from its MIME type
     /// or its URL suffix. Empty when the type is not supported.
     pub fn extension(&self) -> Option<&'static str> {
         extension_for_enclosure(&self.enclosure_type, &self.enclosure_url)
@@ -62,27 +82,12 @@ fn hash_prefix(value: &str, len: usize) -> String {
     hex[..len].to_string()
 }
 
-/// The audio extension for an enclosure, from its MIME type first
+/// The media extension for an enclosure, from its MIME type first
 /// and its URL suffix second. Empty when the type is not one of
 /// the formats the daemon can play.
 pub fn extension_for_enclosure(mime_type: &str, url: &str) -> Option<&'static str> {
-    match mime_type {
-        "audio/mpeg" | "audio/mp3" => Some("mp3"),
-        "audio/mp4" | "audio/x-m4a" | "audio/aac" => Some("m4a"),
-        "audio/ogg" | "audio/vorbis" => Some("ogg"),
-        "audio/flac" | "audio/x-flac" => Some("flac"),
-        _ => {
-            let path = url.split(['?', '#']).next().unwrap_or(url);
-            let suffix = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-            match suffix.as_str() {
-                "mp3" => Some("mp3"),
-                "m4a" => Some("m4a"),
-                "ogg" => Some("ogg"),
-                "flac" => Some("flac"),
-                _ => None,
-            }
-        }
-    }
+    let mime = (!mime_type.trim().is_empty()).then_some(mime_type);
+    common_structs::extension_for_source(mime, url)
 }
 
 /// Normalize a duration to the `M:SS` or `H:MM:SS` form the API
@@ -168,6 +173,35 @@ fn local_name(event: &quick_xml::events::BytesStart) -> String {
     event.local_name().into_inner().to_string()
 }
 
+/// One alternate enclosure under construction.
+#[derive(Default)]
+struct EnclosureBuilder {
+    url: String,
+    mime: String,
+    length: Option<u64>,
+    title: Option<String>,
+    bitrate: Option<u32>,
+    height: Option<u32>,
+    codecs: Option<String>,
+}
+
+impl EnclosureBuilder {
+    fn build(self) -> Option<EpisodeEnclosure> {
+        if self.url.trim().is_empty() {
+            return None;
+        }
+        Some(EpisodeEnclosure {
+            url: self.url,
+            mime: self.mime,
+            length: self.length,
+            title: self.title,
+            bitrate: self.bitrate,
+            height: self.height,
+            codecs: self.codecs,
+        })
+    }
+}
+
 /// One episode under construction, plus the feed fields.
 #[derive(Default)]
 struct EpisodeBuilder {
@@ -178,11 +212,46 @@ struct EpisodeBuilder {
     enclosure_url: String,
     enclosure_type: String,
     enclosure_length: Option<u64>,
+    alternates: Vec<EnclosureBuilder>,
     cover_url: Option<String>,
 }
 
 impl EpisodeBuilder {
-    fn build(self) -> Option<Episode> {
+    fn add_enclosure(&mut self, url: String, mime: String, length: Option<u64>, alternate: bool) {
+        if url.trim().is_empty() {
+            return;
+        }
+        if !alternate && self.enclosure_url.is_empty() {
+            self.enclosure_url = url;
+            self.enclosure_type = mime;
+            self.enclosure_length = length;
+            return;
+        }
+        if url == self.enclosure_url {
+            return;
+        }
+        self.alternates.push(EnclosureBuilder {
+            url,
+            mime,
+            length,
+            ..Default::default()
+        });
+    }
+
+    fn build(mut self) -> Option<Episode> {
+        let mut alternates: Vec<EpisodeEnclosure> = self
+            .alternates
+            .into_iter()
+            .filter_map(EnclosureBuilder::build)
+            .collect();
+        if self.enclosure_url.is_empty()
+            && let Some(first) = alternates.first().cloned()
+        {
+            self.enclosure_url = first.url;
+            self.enclosure_type = first.mime;
+            self.enclosure_length = first.length;
+            alternates.remove(0);
+        }
         if self.enclosure_url.is_empty() {
             return None;
         }
@@ -199,6 +268,7 @@ impl EpisodeBuilder {
             enclosure_url: self.enclosure_url,
             enclosure_type: self.enclosure_type,
             enclosure_length: self.enclosure_length,
+            alternates,
             cover_url: self.cover_url,
         })
     }
@@ -249,8 +319,32 @@ impl Parser {
             if rel == "enclosure"
                 && let Some(episode) = self.episode.as_mut()
             {
-                episode.enclosure_url = Self::attribute(event, "href").unwrap_or_default();
-                episode.enclosure_type = Self::attribute(event, "type").unwrap_or_default();
+                episode.add_enclosure(
+                    Self::attribute(event, "href").unwrap_or_default(),
+                    Self::attribute(event, "type").unwrap_or_default(),
+                    None,
+                    false,
+                );
+            }
+        }
+        if name == "alternateEnclosure" {
+            let builder = self.enclosure_builder(event);
+            if let Some(episode) = self.episode.as_mut() {
+                episode.alternates.push(builder);
+            }
+        }
+        if name == "source"
+            && self.stack.iter().any(|name| name == "alternateEnclosure")
+            && let Some(episode) = self.episode.as_mut()
+            && let Some(alternate) = episode.alternates.last_mut()
+            && alternate.url.is_empty()
+            && let Some(uri) = Self::attribute(event, "uri")
+        {
+            alternate.url = uri;
+            if alternate.mime.is_empty()
+                && let Some(content_type) = Self::attribute(event, "content_type")
+            {
+                alternate.mime = content_type;
             }
         }
         if name == "image"
@@ -265,14 +359,50 @@ impl Parser {
         }
     }
 
+    fn enclosure_builder(&self, event: &quick_xml::events::BytesStart) -> EnclosureBuilder {
+        EnclosureBuilder {
+            url: Self::attribute(event, "uri").unwrap_or_default(),
+            mime: Self::attribute(event, "type").unwrap_or_default(),
+            length: Self::attribute(event, "length").and_then(|value| value.parse().ok()),
+            title: Self::attribute(event, "title"),
+            bitrate: Self::attribute(event, "bitrate").and_then(|value| value.parse().ok()),
+            height: Self::attribute(event, "height").and_then(|value| value.parse().ok()),
+            codecs: Self::attribute(event, "codecs"),
+        }
+    }
+
     fn empty(&mut self, name: &str, event: &quick_xml::events::BytesStart) {
         if name == "enclosure"
             && let Some(episode) = self.episode.as_mut()
         {
-            episode.enclosure_url = Self::attribute(event, "url").unwrap_or_default();
-            episode.enclosure_type = Self::attribute(event, "type").unwrap_or_default();
-            episode.enclosure_length =
-                Self::attribute(event, "length").and_then(|value| value.parse().ok());
+            episode.add_enclosure(
+                Self::attribute(event, "url").unwrap_or_default(),
+                Self::attribute(event, "type").unwrap_or_default(),
+                Self::attribute(event, "length").and_then(|value| value.parse().ok()),
+                false,
+            );
+            return;
+        }
+        if name == "alternateEnclosure" {
+            let builder = self.enclosure_builder(event);
+            if let Some(episode) = self.episode.as_mut() {
+                episode.alternates.push(builder);
+            }
+            return;
+        }
+        if name == "source"
+            && self.stack.iter().any(|name| name == "alternateEnclosure")
+            && let Some(episode) = self.episode.as_mut()
+            && let Some(alternate) = episode.alternates.last_mut()
+            && alternate.url.is_empty()
+            && let Some(uri) = Self::attribute(event, "uri")
+        {
+            alternate.url = uri;
+            if alternate.mime.is_empty()
+                && let Some(content_type) = Self::attribute(event, "content_type")
+            {
+                alternate.mime = content_type;
+            }
             return;
         }
         if name == "link" {
@@ -280,8 +410,12 @@ impl Parser {
             if rel == "enclosure"
                 && let Some(episode) = self.episode.as_mut()
             {
-                episode.enclosure_url = Self::attribute(event, "href").unwrap_or_default();
-                episode.enclosure_type = Self::attribute(event, "type").unwrap_or_default();
+                episode.add_enclosure(
+                    Self::attribute(event, "href").unwrap_or_default(),
+                    Self::attribute(event, "type").unwrap_or_default(),
+                    None,
+                    false,
+                );
             }
             return;
         }
@@ -496,6 +630,34 @@ mod tests {
         assert_eq!(episode.author, "Atom Artist");
         assert_eq!(episode.enclosure_url, "https://example.com/atom.ogg");
         assert_eq!(episode.extension(), Some("ogg"));
+    }
+
+    #[test]
+    fn parses_podcast_alternate_enclosure() {
+        let xml = r#"<?xml version="1.0"?>
+            <rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0">
+            <channel><title>Video Show</title>
+            <item><title>Episode</title><guid>g1</guid>
+              <enclosure url="https://example.com/ep.mp3" type="audio/mpeg" length="123"/>
+              <podcast:alternateEnclosure default="false" type="video/mp4" title="Full HD Video" length="456" bitrate="2190000" height="1080" codecs="avc1.640028,mp4a.40.2">
+                <podcast:source uri="https://example.com/ep.mp4"/>
+              </podcast:alternateEnclosure>
+            </item>
+            </channel></rss>"#;
+        let feed = parse_feed(xml.as_bytes()).unwrap();
+        assert_eq!(feed.episodes.len(), 1);
+        let episode = &feed.episodes[0];
+        assert_eq!(episode.enclosure_url, "https://example.com/ep.mp3");
+        assert_eq!(episode.extension(), Some("mp3"));
+        assert_eq!(episode.alternates.len(), 1);
+        let alternate = &episode.alternates[0];
+        assert_eq!(alternate.url, "https://example.com/ep.mp4");
+        assert_eq!(alternate.mime, "video/mp4");
+        assert_eq!(alternate.title.as_deref(), Some("Full HD Video"));
+        assert_eq!(alternate.length, Some(456));
+        assert_eq!(alternate.bitrate, Some(2_190_000));
+        assert_eq!(alternate.height, Some(1080));
+        assert_eq!(alternate.extension(), Some("mp4"));
     }
 
     #[test]

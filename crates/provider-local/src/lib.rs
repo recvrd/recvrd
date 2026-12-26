@@ -200,6 +200,7 @@ fn local_track(path: &Path, relative: &Path) -> Option<Track> {
             seekable: true,
             kind: MediaKind::Audio,
         })),
+        formats: Vec::new(),
         metadata,
         cached: true,
         liked: None,

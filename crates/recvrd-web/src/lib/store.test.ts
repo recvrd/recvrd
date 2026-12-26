@@ -24,6 +24,7 @@ import {
   makeProviderInfo,
   makeQueue,
   makeStatus,
+  makeFormattedTrack,
   makeTrack,
   makeTrackDetail,
 } from '../test/fixtures';
@@ -1959,6 +1960,66 @@ describe('AppStore', () => {
     expect(store.canLikeTrack(makeTrack('r1', { provider: 'rss' }))).toBe(false);
     store.status = makeStatus({ offline: true });
     expect(store.canLikeTrack(makeTrack('v1'))).toBe(false);
+  });
+
+  it('plays the preferred podcast format and opens video separately', async () => {
+    const { api, store } = setup();
+    api.providers = vi.fn(async () => [
+      makeProviderInfo({ id: 'rss', name: 'RSS', default: true }),
+    ]);
+    await store.init();
+    const track = makeFormattedTrack('v1');
+
+    await store.playTrack(track);
+    expect(api.playTrack).toHaveBeenCalledOnce();
+    const played = vi.mocked(api.playTrack).mock.calls[0][0];
+    expect(played.source?.kind).toBe('audio');
+    expect(store.videoOpen).toBe(false);
+
+    await store.playTrack(track, 'video-1080p');
+    expect(store.videoOpen).toBe(true);
+    expect(store.videoTrack?.track_id).toBe('v1');
+    expect(store.videoFormat?.id).toBe('video-1080p');
+    expect(store.videoUrl).toBe('/api/tracks/rss/v1/media?format=video-1080p');
+    expect(api.playTrack).toHaveBeenCalledOnce();
+    expect(api.pause).toHaveBeenCalledOnce();
+    expect(api.cacheMedia).toHaveBeenCalledWith('rss', 'v1', 'video-1080p');
+
+    store.closeVideo();
+    expect(store.videoOpen).toBe(false);
+    expect(store.videoUrl).toBeNull();
+    store.dispose();
+  });
+
+  it('uses the stored podcast format for default playback', async () => {
+    const { store } = setup();
+    await store.init();
+    store.setPodcastFormat('video');
+    expect(globalThis.localStorage.getItem('recvrd.podcast-format')).toBe('video');
+    const track = makeFormattedTrack('v1');
+
+    await store.playTrack(track);
+    expect(store.videoOpen).toBe(true);
+    expect(store.videoFormat?.id).toBe('video-1080p');
+    store.dispose();
+  });
+
+  it('switches the current track to a video format and closes video first on Escape', async () => {
+    const { store } = setup();
+    await store.init();
+    const track = makeFormattedTrack('v1');
+    store.status = makeStatus({
+      playback: { ...makeStatus().playback, state: 'playing', current: track },
+    });
+    await store.selectCurrentFormat('audio');
+    expect(store.videoOpen).toBe(false);
+    await store.selectCurrentFormat('video-1080p');
+    expect(store.videoOpen).toBe(true);
+    store.openFullPlayer();
+    store.closeOverlays();
+    expect(store.videoOpen).toBe(false);
+    expect(store.fullPlayerOpen).toBe(true);
+    store.dispose();
   });
 
   it('closes new overlays with Escape, innermost first', async () => {

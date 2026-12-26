@@ -1,5 +1,6 @@
 use common_structs::{
-    MusicDownloadStatus, PlaybackSourceKind, ProviderId, TrackKey, TrackMetadata, TrackSource,
+    MediaFormat, MusicDownloadStatus, PlaybackSourceKind, ProviderId, TrackKey, TrackMetadata,
+    TrackSource,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -21,6 +22,9 @@ pub struct Track {
     /// The remote media source, when the provider supplies one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Box<TrackSource>>,
+    /// Selectable formats when the provider supplies more than one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formats: Vec<MediaFormat>,
     /// Provider metadata for the track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Box<TrackMetadata>>,

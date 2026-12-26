@@ -114,6 +114,26 @@ The full player loads `GET /api/tracks/{provider}/{track_id}` when the track
 belongs to Podverse and shows the description in a collapsible block. Search
 and queue responses never include the full description.
 
+Podcast episodes can offer more than one media format. For example, a Jupiter
+Broadcasting feed exposes an audio file and an MP4 video file. The playlist
+header shows a *Format* selector when its tracks have both audio and video
+formats. The selector sets the default format for a track play. The track menu
+lists a *Play* action for each format. A badge on the track shows the format
+count.
+
+The now-playing bar and the full player show a *Format* selector for the
+current track. Select a video format to open the video dialog. The dialog uses
+native video controls and the media route
+`GET /api/tracks/{provider}/{track_id}/media?format=...`. A cached file plays
+with Range seeks. A remote format redirects to its source. The web UI queues a
+cache download when the provider mode is *Download* or *Stream + cache* and
+the user is online. The video dialog shows a clear error when playback fails.
+
+Select an audio format to play through the daemon audio output. The daemon
+also streams or caches an MP4 audio track when an API or terminal client
+selects the video format. The web UI owns the video picture. The daemon keeps
+the queue, history and audio state.
+
 With the TIDAL provider configured, it appears last in the selector. A
 banner offers the device login. It shows the verification link and code
 while the login is pending. It shows a login error when TIDAL refuses the
@@ -259,6 +279,8 @@ table.
 ## Failure states
 
 - The connection banner shows a lost event stream. The app retries the stream.
+- The video dialog shows an error when the selected format cannot play. Check
+  the remote source or the offline cache.
 - The auth banner shows the `headers.txt` path and sign-in steps. It never
   shows cookie values.
 - A download failure shows a *retry* action. The action calls
@@ -277,5 +299,6 @@ npm test
 ```
 
 Vitest and Testing Library cover the API client, the event stream, the store,
-the keymap, the track table, the queue, now playing, search, the feedback
-banners and the app shell. The tests use no network, audio device or daemon.
+the keymap, the track table, the queue, now playing, search, media format
+selection, the video dialog, the feedback banners and the app shell. The tests
+use no network, audio device or daemon.

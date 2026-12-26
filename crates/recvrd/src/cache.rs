@@ -161,6 +161,40 @@ impl CacheService {
         TrackKey::new(provider, track_id).existing_audio_file(&self.downloads_dir)
     }
 
+    /// Read one track sidecar without requiring a complete download.
+    pub fn sidecar_track(&self, provider: ProviderId, track_id: &str) -> Option<Track> {
+        if !caches_downloads(provider) || !TrackKey::new(provider, track_id).validate() {
+            return None;
+        }
+        let path = self
+            .downloads_dir
+            .join(provider.as_str())
+            .join(format!("{track_id}.json"));
+        let (_, track) = read_sidecar(&path, provider)?;
+        Some(track)
+    }
+
+    /// Return the cached file for one selected source format.
+    pub fn cached_file(
+        &self,
+        provider: ProviderId,
+        track_id: &str,
+        source: &common_structs::TrackSource,
+    ) -> Option<PathBuf> {
+        if !caches_downloads(provider) {
+            return None;
+        }
+        let key = TrackKey::new(provider, track_id);
+        if !key.validate() {
+            return None;
+        }
+        let path = key.existing_file_for_source(&self.downloads_dir, Some(source))?;
+        fs::metadata(&path)
+            .ok()
+            .filter(|metadata| metadata.len() > 0)
+            .map(|_| path)
+    }
+
     /// The metadata sidecar for one track, when it exists.
     pub fn sidecar_path(&self, provider: ProviderId, track_id: &str) -> Option<PathBuf> {
         if !caches_downloads(provider) {
@@ -847,6 +881,7 @@ mod tests {
             album: "Album".to_string(),
             duration: String::new(),
             source: None,
+            formats: Vec::new(),
             metadata: None,
             liked: None,
         };
@@ -1036,6 +1071,7 @@ mod tests {
             album: album.to_string(),
             duration: "3:00".to_string(),
             source: None,
+            formats: Vec::new(),
             metadata: Some(Box::new(common_structs::TrackMetadata {
                 channel_id: channel_id.map(str::to_string),
                 channel_title: channel_title.map(str::to_string),

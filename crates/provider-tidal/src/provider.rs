@@ -1257,6 +1257,7 @@ fn track_from_tidal(track: &TidalTrack, liked: Option<bool>) -> Track {
         // The source stays empty. The provider resolves a fresh
         // stream URL at play time.
         source: None,
+        formats: Vec::new(),
         metadata: Some(Box::new(TrackMetadata {
             image_url: cover_url(track.album.cover.as_deref()),
             published_at: track.album.release_date.clone(),

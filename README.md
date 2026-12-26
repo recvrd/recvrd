@@ -23,8 +23,8 @@ serves local files, RSS feeds, Podverse channels, YouTube Music and TIDAL.
 A manual
 offline switch serves cached content without provider calls. Clients are thin:
 
-- **Web UI** — library, search, queue, now playing, cover art, vim-style keys
-  and playlist editing.
+- **Web UI** — library, search, queue, now playing, cover art, video format
+  playback, vim-style keys and playlist editing.
 - **Terminal client** — `recvrc`, with library, search, queue, now playing,
   cover art, vim keys and mouse actions.
 - **MCP** — a stdio proxy exposing search/playback tools to assistants.
@@ -44,7 +44,8 @@ UI, terminal client and MCP proxy are clients.
 | Playback, queue, downloads, event bus, MPRIS | ✅ |
 | Full REST + SSE API | ✅ |
 | Playlist create, rename, delete and track edits | ✅ |
-| Web UI (library, search, queue, now playing, vim keys) | ✅ |
+| Web UI (library, search, queue, now playing, video formats, vim keys) | ✅ |
+| Podcast media format selection | ✅ |
 | Terminal client (`recvrc`, mouse and vim keys) | ✅ |
 | systemd unit, Nix package/module | ✅ |
 | MCP proxy (47 tools) | ✅ |
@@ -282,6 +283,15 @@ The mode is per provider:
 `PUT /api/providers/{provider}/playback`. The choice is saved in
 `$XDG_CONFIG_HOME/recvrd/settings.toml`. The daemon serves the web UI at `/`
 and the API under `/api`.
+
+Podcast episodes can expose audio and video formats. RSS
+`podcast:alternateEnclosure` entries and Podverse item enclosures become a
+`formats` list on the track. Select a format from the track menu or the format
+selector. Audio formats play through the daemon audio path. Video formats play
+in the web UI through `GET /api/tracks/{provider}/{track_id}/media`. The route
+serves cached files with HTTP Range support and redirects remote sources.
+`POST /api/tracks/{provider}/{track_id}/cache` queues one format for the
+cache.
 
 ## MCP
 

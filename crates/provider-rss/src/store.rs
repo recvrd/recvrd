@@ -22,9 +22,27 @@ pub struct StoredFeed {
     pub last_fetched: Option<u64>,
 }
 
+/// One alternate media enclosure for a stored episode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredFormat {
+    pub url: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub length: Option<u64>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub bitrate: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub codecs: Option<String>,
+}
+
 /// One episode, with everything the provider needs to serve it:
-/// its track fields, its enclosure URL and extension, and its
-/// cover URL.
+/// its track fields, its enclosure URL and extension, its alternate
+/// formats, and its cover URL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredEpisode {
     pub feed_url: String,
@@ -40,6 +58,8 @@ pub struct StoredEpisode {
     #[serde(default)]
     pub enclosure_length: Option<u64>,
     pub extension: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternates: Vec<StoredFormat>,
     pub cover_url: Option<String>,
 }
 
@@ -127,6 +147,7 @@ mod tests {
                 enclosure_type: "audio/mpeg".to_string(),
                 enclosure_length: Some(1024),
                 extension: "mp3".to_string(),
+                alternates: Vec::new(),
                 cover_url: None,
             }],
         }

@@ -106,6 +106,8 @@ configured provider.
 | POST | `/api/local-playlists/import` | Import OPML 2.0 text (`{opml}`) as a new local playlist |
 | GET | `/api/search?provider=...&q=...` | Track and playlist search |
 | GET | `/api/tracks/{provider}/{track_id}` | Full track detail and description |
+| GET | `/api/tracks/{provider}/{track_id}/media` | Serve one media format (`format`; supports HTTP Range) or redirect to the remote source |
+| POST | `/api/tracks/{provider}/{track_id}/cache` | Queue one media format for cached playback (`format`) |
 | GET | `/api/tracks/{provider}/{track_id}/stats` | File, audio, playback and history facts. URL queries and tokens are removed. |
 | GET | `/api/tracks/{provider}/{track_id}/cover` | Cached cover art |
 | PUT | `/api/tracks/{provider}/{track_id}/like` | Set the track like state (`{liked}`) |
@@ -383,6 +385,63 @@ The detail route returns the same track in a `track` object and the full item
 description in `description`. Podverse plays in `stream_then_download` by
 default; see [Playback modes](#playback-modes). Podverse channels are
 read-only.
+
+### Media formats
+
+A track has a `source` object by default. When a provider finds more than one
+playable format, the track also has a `formats` array. The `source` object is
+the active format. Each format has a stable `id`, a `label`, a `source`,
+optional `bitrate`, `height` and `codecs` fields, and a media `kind`.
+
+RSS feeds can list extra media with `podcast:alternateEnclosure` and
+`podcast:source`. Podverse items can list several enclosures and enclosure
+sources. For example, a Jupiter Broadcasting episode exposes an audio format
+and a video format:
+
+```json
+"formats": [
+  {
+    "id": "audio",
+    "label": "Audio (MP3)",
+    "source": {
+      "url": "https://cdn.example/episode.mp3",
+      "mime": "audio/mpeg",
+      "length": 71957866,
+      "seekable": true,
+      "kind": "audio"
+    }
+  },
+  {
+    "id": "video-1080p",
+    "label": "Full HD Video",
+    "source": {
+      "url": "https://cdn.example/episode.mp4",
+      "mime": "video/mp4",
+      "length": 2102591628,
+      "seekable": true,
+      "kind": "video"
+    },
+    "bitrate": 2190000,
+    "height": 1080,
+    "codecs": "avc1.640028,mp4a.40.2"
+  }
+]
+```
+
+`GET /api/tracks/{provider}/{track_id}/media` returns media bytes for a
+format. Pass the format ID in `format`. Without `format`, the route uses the
+active `source`. A cached file is served with HTTP Range support. A remote
+format returns a `302` redirect to its source. An unknown format returns
+`400`. In offline mode, an uncached format returns `409` with code
+`offline_unavailable`.
+
+`POST /api/tracks/{provider}/{track_id}/cache` queues the selected format for
+the download cache. Pass the format ID in `format`. The route returns
+`{"ok":true}`. In offline mode, an uncached format returns `409` with code
+`offline_unavailable`. Local files and TIDAL tracks return `400`.
+
+Audio formats use the daemon audio path. The web UI renders video formats.
+The same format model serves live TV and DVR files.
 
 A playlist response can carry `links` when another configured provider has the
 same feed. The daemon matches normalized feed URLs. The match ignores URL

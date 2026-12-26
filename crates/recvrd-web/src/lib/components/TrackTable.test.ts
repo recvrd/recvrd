@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 import TrackTable from './TrackTable.svelte';
-import { downloadStatus, makeTrack } from '../../test/fixtures';
+import { downloadStatus, makeFormattedTrack, makeTrack } from '../../test/fixtures';
 
 function props(tracks = [makeTrack('v1'), makeTrack('v2')]) {
   return {
@@ -94,6 +94,23 @@ describe('TrackTable', () => {
     await fireEvent.contextMenu(container.querySelectorAll('.row')[0]);
     await fireEvent.click(screen.getByRole('menuitem', { name: 'Remove from playlist' }));
     expect(actions.onremove).toHaveBeenCalledWith(0);
+  });
+
+  it('offers each media format in the context menu and format badge', async () => {
+    const track = makeFormattedTrack('v1');
+    const actions = { ...props([track]), onplayformat: vi.fn() };
+    const { container } = render(TrackTable, { props: actions });
+
+    expect(
+      screen.getByRole('button', { name: 'Choose format for Track v1' }),
+    ).toHaveTextContent('2 formats');
+
+    await fireEvent.contextMenu(container.querySelectorAll('.row')[0]);
+    expect(screen.queryByRole('menuitem', { name: 'Play now' })).not.toBeInTheDocument();
+    await fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Play Full HD Video' }),
+    );
+    expect(actions.onplayformat).toHaveBeenCalledWith(track, 'video-1080p');
   });
 
   it('likes a track from the context menu', async () => {

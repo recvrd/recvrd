@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { AppStore } from '../store.svelte';
   import { coverUrl, durationSeconds, trackMetadataFacts } from '../api';
+  import MediaFormatSelect from './MediaFormatSelect.svelte';
   import SeekBar from './SeekBar.svelte';
   import Visualizer from './Visualizer.svelte';
   import VolumeControl from './VolumeControl.svelte';
@@ -106,6 +107,7 @@
           {#if facts.length > 0}
             <p class="facts">{facts.join(' · ')}</p>
           {/if}
+          <MediaFormatSelect {store} {track} />
           {#if published}
             <p class="published muted">Published {published}</p>
           {/if}

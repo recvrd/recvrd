@@ -130,7 +130,7 @@ impl Player {
             )));
         }
 
-        let decoder = Decoder::new(file).map_err(PlayError::DecoderError)?;
+        let decoder = Decoder::try_from(file).map_err(PlayError::DecoderError)?;
 
         self.data.set_total_duration(decoder.total_duration());
         self.prepare_new_source();

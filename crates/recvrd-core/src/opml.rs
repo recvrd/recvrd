@@ -307,6 +307,7 @@ mod tests {
                 seekable: true,
                 kind: MediaKind::Audio,
             })),
+            formats: Vec::new(),
             metadata: None,
             liked: None,
         }
@@ -350,6 +351,7 @@ mod tests {
                         seekable: true,
                         kind: MediaKind::Audio,
                     })),
+                    formats: Vec::new(),
                     metadata: None,
                     liked: None,
                 },

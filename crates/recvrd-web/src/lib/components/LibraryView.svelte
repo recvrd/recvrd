@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import type { MediaKind } from '@api/MediaKind';
   import type { AppStore } from '../store.svelte';
   import { coverUrl } from '../api';
   import { playlistTitle } from '../playlist-title';
@@ -19,6 +20,13 @@
   const localView = $derived(store.view.kind === 'local-playlist' ? store.view : null);
   const activeView = $derived(localView ?? playlistView);
   const tracks = $derived(activeView ? (store.playlist?.tracks ?? []) : []);
+  const formatKinds = $derived.by(() => {
+    const kinds = new Set<MediaKind>();
+    for (const track of tracks) {
+      for (const format of track.formats ?? []) kinds.add(format.source.kind);
+    }
+    return [...kinds];
+  });
   const name = $derived(
     activeView
       ? playlistTitle(
@@ -306,6 +314,20 @@
         </p>
       </div>
       <div class="header-actions">
+        {#if formatKinds.includes('audio') && formatKinds.includes('video')}
+          <label class="format-choice" title="Default track format">
+            <span class="muted">Format</span>
+            <select
+              aria-label="Podcast format"
+              value={store.podcastFormat}
+              onchange={(event) =>
+                store.setPodcastFormat(event.currentTarget.value as MediaKind)}
+            >
+              <option value="audio">Audio</option>
+              <option value="video">Video</option>
+            </select>
+          </label>
+        {/if}
         {#if confirmDelete}
           <span class="confirm-text">Delete “{name}”?</span>
           <button class="danger" onclick={removePlaylist}>Delete</button>
@@ -404,6 +426,7 @@
           downloadStatus={(track) => store.downloadStatusFor(track)}
           onselect={(index) => store.select(index)}
           onplay={(track) => store.playTrack(track)}
+          onplayformat={(track, formatId) => store.playTrack(track, formatId)}
           onqueue={(track) => store.queueTrack(track)}
           onqueuenext={(track) => store.queueNextTrack(track)}
           ongeekstats={(track) => store.openGeekStats(track)}
@@ -484,6 +507,18 @@
     gap: 0.4rem;
     flex-wrap: wrap;
     justify-content: flex-end;
+  }
+
+  .format-choice {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.74rem;
+  }
+
+  .format-choice select {
+    font-size: 0.74rem;
+    padding: 0.15rem 0.3rem;
   }
 
   .inline-form {

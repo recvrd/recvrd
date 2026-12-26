@@ -285,6 +285,14 @@ pub fn router<S: AudioSink + Send + 'static>(state: AppState<S>) -> Router {
         .route("/api/local-playlists/{id}/play", post(play_local_playlist))
         .route("/api/search", get(search))
         .route("/api/tracks/{provider}/{track_id}", get(track_detail))
+        .route(
+            "/api/tracks/{provider}/{track_id}/media",
+            get(track_media).head(track_media),
+        )
+        .route(
+            "/api/tracks/{provider}/{track_id}/cache",
+            post(cache_track_media),
+        )
         .route("/api/tracks/{provider}/{track_id}/stats", get(track_stats))
         .route(
             "/api/tracks/{provider}/{track_id}/like",
@@ -1124,6 +1132,7 @@ fn opml_entry_to_track(entry: &recvrd_core::opml::OpmlTrack) -> Result<recvrd_co
         album: entry.album.clone(),
         duration: entry.duration.clone(),
         source,
+        formats: Vec::new(),
         metadata: None,
         liked: None,
     })
@@ -1384,10 +1393,10 @@ fn validate_indices(indices: &[usize]) -> Result<(), ApiFailure> {
 /// queue state and local playlists must never hold one. The
 /// provider resolves a fresh URL at play time.
 fn core_track(track: Track) -> recvrd_core::Track {
-    let source = if track.provider == ProviderId::Tidal {
-        None
+    let (source, formats) = if track.provider == ProviderId::Tidal {
+        (None, Vec::new())
     } else {
-        track.source
+        (track.source, track.formats)
     };
     recvrd_core::Track {
         provider: track.provider,
@@ -1397,6 +1406,7 @@ fn core_track(track: Track) -> recvrd_core::Track {
         album: track.album,
         duration: track.duration,
         source,
+        formats,
         metadata: track.metadata,
         liked: track.liked,
     }
@@ -1632,6 +1642,270 @@ async fn track_detail<S: AudioSink + Send + 'static>(
         .cache
         .annotate_tracks(std::slice::from_mut(&mut detail.track));
     Ok(Json(detail))
+}
+
+/// Query parameters for the media route.
+#[derive(Debug, Deserialize)]
+struct MediaQuery {
+    /// The format ID to serve. The default source applies when omitted.
+    format: Option<String>,
+}
+
+/// Select one media source from a track.
+fn select_media_source(
+    track: &recvrd_core::Track,
+    format_id: Option<&str>,
+) -> Result<common_structs::TrackSource, ApiFailure> {
+    if let Some(format_id) = format_id {
+        let format = track
+            .formats
+            .iter()
+            .find(|format| format.id == format_id)
+            .ok_or_else(|| ApiFailure::bad_request(format!("unknown media format {format_id}")))?;
+        return Ok(format.source.clone());
+    }
+    track.source.as_deref().cloned().ok_or_else(|| {
+        ApiFailure::not_found(format!(
+            "track {}:{} has no media source",
+            track.provider, track.track_id
+        ))
+    })
+}
+
+/// Serve cached or local media, or redirect to the remote source.
+async fn track_media<S: AudioSink + Send + 'static>(
+    State(state): State<AppState<S>>,
+    AxumPath((provider, track_id)): AxumPath<(String, String)>,
+    Query(query): Query<MediaQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiFailure> {
+    let provider = path_provider(&state, &provider)?;
+    let key = TrackKey::new(provider, track_id.clone());
+    if !key.validate() {
+        return Err(ApiFailure::bad_request(format!("invalid track ID {key}")));
+    }
+    let offline = state.settings.offline() && offline_uses_cached_index(provider);
+    let track = match state.cache.sidecar_track(provider, &track_id) {
+        Some(track) => track,
+        None if offline => {
+            return Err(ApiFailure::offline_unavailable(format!(
+                "media for {key} is not cached"
+            )));
+        }
+        None => {
+            let detail = state
+                .music
+                .track_detail(provider, &track_id)
+                .await
+                .map_err(|error| track_detail_failure(&state, provider, error))?;
+            core_track(detail.track)
+        }
+    };
+    let source = select_media_source(&track, query.format.as_deref())?;
+    if provider == ProviderId::Local {
+        let path = source.url.strip_prefix("file://").unwrap_or(&source.url);
+        let path = std::path::PathBuf::from(path);
+        if !path.is_file() {
+            return Err(ApiFailure::not_found(format!(
+                "local file is missing for {key}"
+            )));
+        }
+        return serve_media_file(path, source.mime.as_deref(), &headers).await;
+    }
+    if let Some(path) = state.cache.cached_file(provider, &track_id, &source) {
+        return serve_media_file(path, source.mime.as_deref(), &headers).await;
+    }
+    if offline {
+        return Err(ApiFailure::offline_unavailable(format!(
+            "media for {key} is not cached"
+        )));
+    }
+    let url = Url::parse(&source.url)
+        .map_err(|error| ApiFailure::bad_request(format!("invalid media URL: {error}")))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ApiFailure::bad_request(
+            "media URL must use http or https".to_string(),
+        ));
+    }
+    let location = HeaderValue::from_str(&source.url)
+        .map_err(|_| ApiFailure::bad_request("invalid media URL".to_string()))?;
+    let mut response = StatusCode::FOUND.into_response();
+    response.headers_mut().insert(header::LOCATION, location);
+    Ok(response)
+}
+
+/// Queue one selected media format for the download cache.
+async fn cache_track_media<S: AudioSink + Send + 'static>(
+    State(state): State<AppState<S>>,
+    AxumPath((provider, track_id)): AxumPath<(String, String)>,
+    Query(query): Query<MediaQuery>,
+) -> Result<Json<OkResponse>, ApiFailure> {
+    let provider = path_provider(&state, &provider)?;
+    let key = TrackKey::new(provider, track_id.clone());
+    if !key.validate() {
+        return Err(ApiFailure::bad_request(format!("invalid track ID {key}")));
+    }
+    if matches!(provider, ProviderId::Local | ProviderId::Tidal) {
+        return Err(ApiFailure::bad_request(format!(
+            "{provider} tracks do not use the download cache"
+        )));
+    }
+    let offline = state.settings.offline() && offline_uses_cached_index(provider);
+    let track = match state.cache.sidecar_track(provider, &track_id) {
+        Some(track) => track,
+        None if offline => {
+            return Err(ApiFailure::offline_unavailable(format!(
+                "media for {key} is not cached"
+            )));
+        }
+        None => {
+            let detail = state
+                .music
+                .track_detail(provider, &track_id)
+                .await
+                .map_err(|error| track_detail_failure(&state, provider, error))?;
+            core_track(detail.track)
+        }
+    };
+    let source = select_media_source(&track, query.format.as_deref())?;
+    if state
+        .cache
+        .cached_file(provider, &track_id, &source)
+        .is_some()
+    {
+        return Ok(Json(OkResponse { ok: true }));
+    }
+    if offline {
+        return Err(ApiFailure::offline_unavailable(format!(
+            "media for {key} is not cached"
+        )));
+    }
+    let mut selected = track;
+    selected.source = Some(Box::new(source));
+    state
+        .downloads
+        .queue_tracks(std::slice::from_ref(&selected));
+    Ok(Json(OkResponse { ok: true }))
+}
+
+/// Parse one HTTP byte range for a file of `len` bytes.
+fn parse_byte_range(raw: &str, len: u64) -> Result<(u64, u64), ()> {
+    let spec = raw.strip_prefix("bytes=").ok_or(())?;
+    if spec.contains(',') || len == 0 {
+        return Err(());
+    }
+    let (start_raw, end_raw) = spec.split_once('-').ok_or(())?;
+    if start_raw.is_empty() {
+        let suffix = end_raw.parse::<u64>().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        return Ok((len.saturating_sub(suffix), len - 1));
+    }
+    let start = start_raw.parse::<u64>().map_err(|_| ())?;
+    if start >= len {
+        return Err(());
+    }
+    let end = if end_raw.is_empty() {
+        len - 1
+    } else {
+        end_raw.parse::<u64>().map_err(|_| ())?.min(len - 1)
+    };
+    if end < start {
+        return Err(());
+    }
+    Ok((start, end))
+}
+
+/// Serve one local file with one HTTP byte range.
+async fn serve_media_file(
+    path: std::path::PathBuf,
+    mime: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<Response, ApiFailure> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let metadata = tokio::fs::metadata(&path)
+        .await
+        .map_err(|error| ApiFailure::not_found(format!("media file is missing: {error}")))?;
+    if !metadata.is_file() {
+        return Err(ApiFailure::not_found(
+            "media path is not a file".to_string(),
+        ));
+    }
+    let len = metadata.len();
+    let content_type = mime
+        .map(str::to_string)
+        .or_else(|| {
+            mime_guess::from_path(&path)
+                .first()
+                .map(|value| value.to_string())
+        })
+        .unwrap_or_else(|| "application/octet-stream".to_string());
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    let (status, start, end) = match range {
+        Some(raw) => match parse_byte_range(raw, len) {
+            Ok((start, end)) => (StatusCode::PARTIAL_CONTENT, start, end),
+            Err(()) => {
+                let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+                if let Ok(value) = HeaderValue::from_str(&format!("bytes */{len}")) {
+                    response.headers_mut().insert(header::CONTENT_RANGE, value);
+                }
+                return Ok(response);
+            }
+        },
+        None if len == 0 => (StatusCode::OK, 0, 0),
+        None => (StatusCode::OK, 0, len - 1),
+    };
+    let content_len = if len == 0 { 0 } else { end - start + 1 };
+    let mut file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|error| ApiFailure::not_found(format!("media file is missing: {error}")))?;
+    if start > 0 {
+        file.seek(io::SeekFrom::Start(start))
+            .await
+            .map_err(|error| ApiFailure::internal(format!("could not seek media: {error}")))?;
+    }
+    let body = if content_len == 0 {
+        axum::body::Body::empty()
+    } else {
+        let stream = async_stream::stream! {
+            let mut remaining = content_len;
+            let mut buffer = vec![0u8; 64 * 1024];
+            while remaining > 0 {
+                let limit = remaining.min(buffer.len() as u64) as usize;
+                match file.read(&mut buffer[..limit]).await {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        remaining -= read as u64;
+                        yield Ok::<_, std::io::Error>(axum::body::Bytes::copy_from_slice(&buffer[..read]));
+                    }
+                    Err(error) => {
+                        yield Err(error);
+                        break;
+                    }
+                }
+            }
+        };
+        axum::body::Body::from_stream(stream)
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&content_type) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Ok(value) = HeaderValue::from_str(&content_len.to_string()) {
+        headers.insert(header::CONTENT_LENGTH, value);
+    }
+    if status == StatusCode::PARTIAL_CONTENT
+        && let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{len}"))
+    {
+        headers.insert(header::CONTENT_RANGE, value);
+    }
+    Ok(response)
 }
 
 /// Technical facts for one track.
@@ -2680,6 +2954,7 @@ fn api_track(track: &recvrd_core::Track) -> Track {
         album: track.album.clone(),
         duration: track.duration.clone(),
         source: track.source.clone(),
+        formats: track.formats.clone(),
         metadata: track.metadata.clone(),
         // The queue does not carry the flag. List responses set it.
         cached: false,
@@ -3078,6 +3353,7 @@ mod tests {
     struct MockDownloads {
         playlists: std::sync::Mutex<Vec<Vec<String>>>,
         queued: std::sync::Mutex<Vec<String>>,
+        queued_tracks: std::sync::Mutex<Vec<CoreTrack>>,
         retryable: bool,
         stopped: AtomicBool,
         resets: AtomicUsize,
@@ -3106,6 +3382,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .extend(tracks.iter().map(|track| track.track_id.clone()));
+            self.queued_tracks
+                .lock()
+                .unwrap()
+                .extend(tracks.iter().cloned());
         }
 
         fn retry(&self, _key: &TrackKey) -> bool {
@@ -4263,6 +4543,7 @@ mod tests {
             album: album.to_string(),
             duration: "3:00".to_string(),
             source: None,
+            formats: Vec::new(),
             metadata: Some(Box::new(common_structs::TrackMetadata {
                 channel_title: Some(album.to_string()),
                 feed_url: Some(feed_url.to_string()),
@@ -4286,6 +4567,7 @@ mod tests {
             album: channel.to_string(),
             duration: "3:00".to_string(),
             source: None,
+            formats: Vec::new(),
             metadata: Some(Box::new(common_structs::TrackMetadata {
                 channel_id: Some(channel_id.to_string()),
                 channel_title: Some(channel.to_string()),
@@ -4335,6 +4617,7 @@ mod tests {
             album: "Channel One".to_string(),
             duration: "3:00".to_string(),
             source: None,
+            formats: Vec::new(),
             metadata: None,
             liked: None,
         };
@@ -4431,6 +4714,7 @@ mod tests {
                 album: channel_title.to_string(),
                 duration: "3:00".to_string(),
                 source: None,
+                formats: Vec::new(),
                 metadata: Some(Box::new(common_structs::TrackMetadata {
                     channel_id: Some(channel_id.to_string()),
                     channel_title: Some(channel_title.to_string()),
@@ -4520,6 +4804,7 @@ mod tests {
                 album: "Shared Feed".to_string(),
                 duration: "3:00".to_string(),
                 source: None,
+                formats: Vec::new(),
                 metadata: Some(Box::new(common_structs::TrackMetadata {
                     channel_id: Some(channel_id.to_string()),
                     channel_title: Some("Shared Feed".to_string()),
@@ -5585,6 +5870,7 @@ mod tests {
             album: "Album".to_string(),
             duration: "3:00".to_string(),
             source: None,
+            formats: Vec::new(),
             metadata: Some(Box::new(common_structs::TrackMetadata {
                 channel_id: Some("77".to_string()),
                 channel_title: Some("Hidden Channel".to_string()),
@@ -5869,6 +6155,7 @@ mod tests {
                 seekable: true,
                 kind: common_structs::MediaKind::Audio,
             })),
+            formats: Vec::new(),
             metadata: None,
             liked: None,
         };
@@ -7570,6 +7857,7 @@ mod tests {
                 seekable: true,
                 kind: recvrd_api::MediaKind::Audio,
             })),
+            formats: Vec::new(),
             metadata: None,
             cached: true,
             liked: None,
@@ -7749,6 +8037,236 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+        server.abort();
+    }
+
+    fn formatted_media_track(provider: ProviderId, id: &str) -> Track {
+        let audio = recvrd_api::MediaFormat {
+            id: "audio".to_string(),
+            label: "Audio (MP3)".to_string(),
+            source: recvrd_api::TrackSource {
+                url: "https://example.com/audio.mp3".to_string(),
+                mime: Some("audio/mpeg".to_string()),
+                length: Some(1024),
+                seekable: true,
+                kind: recvrd_api::MediaKind::Audio,
+            },
+            bitrate: None,
+            height: None,
+            codecs: None,
+        };
+        let video = recvrd_api::MediaFormat {
+            id: "video-1080p".to_string(),
+            label: "Full HD Video".to_string(),
+            source: recvrd_api::TrackSource {
+                url: "https://example.com/video.mp4".to_string(),
+                mime: Some("video/mp4".to_string()),
+                length: Some(4096),
+                seekable: true,
+                kind: recvrd_api::MediaKind::Video,
+            },
+            bitrate: Some(2_190_000),
+            height: Some(1080),
+            codecs: Some("avc1.640028,mp4a.40.2".to_string()),
+        };
+        Track {
+            provider,
+            track_id: id.to_string(),
+            title: "Episode".to_string(),
+            artist: "Host".to_string(),
+            album: "Show".to_string(),
+            duration: "3:00".to_string(),
+            source: Some(Box::new(audio.source.clone())),
+            formats: vec![audio, video],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn media_route_serves_cached_video_with_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = formatted_media_track(ProviderId::Podverse, "1001");
+        write_cache_file(
+            &dir.path().join("downloads/podverse/1001.mp4"),
+            b"0123456789",
+        );
+        write_cache_file(
+            &dir.path().join("downloads/podverse/1001.json"),
+            serde_json::to_string(&core_track(track.clone()))
+                .unwrap()
+                .as_bytes(),
+        );
+        let state = test_state_in_with_providers(
+            dir.path(),
+            failing_music(),
+            Arc::new(MockDownloads::default()),
+            vec![ProviderId::Podverse],
+        );
+        let (base, server) = start_server(state).await;
+        let client = reqwest::Client::new();
+        let url = format!("{base}/api/tracks/podverse/1001/media?format=video-1080p");
+
+        let partial = client
+            .get(&url)
+            .header("range", "bytes=2-5")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(partial.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial.headers().get("content-range").unwrap(),
+            "bytes 2-5/10"
+        );
+        assert_eq!(partial.headers().get("accept-ranges").unwrap(), "bytes");
+        assert_eq!(partial.headers().get("content-length").unwrap(), "4");
+        assert_eq!(partial.headers().get("content-type").unwrap(), "video/mp4");
+        assert_eq!(partial.bytes().await.unwrap(), "2345");
+
+        let full = client.get(&url).send().await.unwrap();
+        assert_eq!(full.status(), reqwest::StatusCode::OK);
+        assert_eq!(full.headers().get("content-type").unwrap(), "video/mp4");
+        assert_eq!(full.bytes().await.unwrap(), "0123456789");
+
+        let invalid = client
+            .get(&url)
+            .header("range", "bytes=99-100")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), reqwest::StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            invalid.headers().get("content-range").unwrap(),
+            "bytes */10"
+        );
+
+        let unknown = client
+            .get(format!(
+                "{base}/api/tracks/podverse/1001/media?format=missing"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), reqwest::StatusCode::BAD_REQUEST);
+        let body: serde_json::Value = unknown.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "bad_request");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn media_route_redirects_remote_video_and_respects_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = formatted_media_track(ProviderId::Podverse, "1002");
+        let music = Arc::new(MockMusicApi {
+            track_detail: Some(Ok(TrackDetail {
+                track,
+                description: None,
+            })),
+            ..Default::default()
+        });
+        let state = test_state_in_with_providers(
+            dir.path(),
+            music,
+            Arc::new(MockDownloads::default()),
+            vec![ProviderId::Podverse],
+        );
+        let (base, server) = start_server(state).await;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let url = format!("{base}/api/tracks/podverse/1002/media?format=video-1080p");
+
+        let response = client.get(&url).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+        assert_eq!(
+            response.headers().get("location").unwrap(),
+            "https://example.com/video.mp4"
+        );
+        server.abort();
+
+        let dir = tempfile::tempdir().unwrap();
+        let music = Arc::new(MockMusicApi {
+            track_detail: Some(Ok(TrackDetail {
+                track: formatted_media_track(ProviderId::Podverse, "1002"),
+                description: None,
+            })),
+            ..Default::default()
+        });
+        let state = test_state_in_with_providers(
+            dir.path(),
+            music,
+            Arc::new(MockDownloads::default()),
+            vec![ProviderId::Podverse],
+        );
+        state.settings.set_offline(true).unwrap();
+        let (base, server) = start_server(state).await;
+        let response = reqwest::Client::new()
+            .get(format!(
+                "{base}/api/tracks/podverse/1002/media?format=video-1080p"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "offline_unavailable");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cache_media_queues_the_selected_video_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let downloads = Arc::new(MockDownloads::default());
+        let music = Arc::new(MockMusicApi {
+            track_detail: Some(Ok(TrackDetail {
+                track: formatted_media_track(ProviderId::Podverse, "1002"),
+                description: None,
+            })),
+            ..Default::default()
+        });
+        let state = test_state_in_with_providers(
+            dir.path(),
+            music,
+            downloads.clone(),
+            vec![ProviderId::Podverse, ProviderId::Local],
+        );
+        let (base, server) = start_server(state).await;
+        let client = reqwest::Client::new();
+        let response = client
+            .post(format!(
+                "{base}/api/tracks/podverse/1002/cache?format=video-1080p"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        {
+            let queued = downloads.queued_tracks.lock().unwrap();
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0].track_id, "1002");
+            let source = queued[0].source.as_deref().unwrap();
+            assert_eq!(source.url, "https://example.com/video.mp4");
+            assert_eq!(source.kind, recvrd_api::MediaKind::Video);
+            assert_eq!(queued[0].formats.len(), 2);
+        }
+
+        let unknown = client
+            .post(format!(
+                "{base}/api/tracks/podverse/1002/cache?format=missing"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let local = client
+            .post(format!(
+                "{base}/api/tracks/local/0123456789abcdef0123456789abcdef/cache"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(local.status(), reqwest::StatusCode::BAD_REQUEST);
         server.abort();
     }
 }

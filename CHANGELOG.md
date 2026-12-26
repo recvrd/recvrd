@@ -4,6 +4,15 @@
 
 ### Added
 
+- Add selectable media formats for podcast episodes. RSS feeds read
+  `podcast:alternateEnclosure` entries, and Podverse items map every
+  enclosure. A track can expose audio and video formats. The web UI shows a
+  format selector, a format menu and a video player. The
+  `GET /api/tracks/{provider}/{track_id}/media` route serves cached files with
+  Range support or redirects remote sources. The
+  `POST /api/tracks/{provider}/{track_id}/cache` route queues one format for
+  cached playback. The format model prepares live TV and HDHomeRun DVR
+  playback.
 - Add local playlist support in the web UI, terminal client and MCP proxy:
   create, rename, delete, open, play, and add, remove or reorder tracks. The
   web UI and MCP proxy import and export OPML 2.0, redacting URL queries and
