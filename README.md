@@ -1,6 +1,6 @@
 # recvrd
 
-> **v0.8.2.** `recvrd` is an A/V receiver daemon for music, podcasts, video
+> **v0.9.0.** `recvrd` is an A/V receiver daemon for music, podcasts, video
 > and live TV\*. The audio path works today; video and live TV are future work.
 > `recvrd` is a headless fork of
 > [ytermusic](https://github.com/ccgauche/ytermusic), adding a web UI, terminal
@@ -50,7 +50,7 @@ UI, terminal client and MCP proxy are clients.
 | systemd unit, Nix package/module | ✅ |
 | MCP proxy (47 tools) | ✅ |
 | Offline mode with cached content | ✅ |
-| v0.8.2 release | ✅ |
+| v0.9.0 release | ✅ |
 
 See the [roadmap](https://github.com/recvrd/recvrd/issues/25) for the
 ordered backlog.
