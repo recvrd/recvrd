@@ -419,15 +419,25 @@ impl TidalProvider {
                 .track_dash_playback_info(track_id, audio_quality(quality))
                 .await
             {
-                Ok(info) => match source_from_manifest(&info.manifest_mime_type, &info.manifest) {
-                    Ok(source) => return Ok(source),
-                    Err(error) => match quality.lower() {
-                        // A DASH or encrypted manifest at this
-                        // quality can still serve a lower one.
-                        Some(lower) if error.fallback => quality = lower,
-                        _ => return Err(error.message),
-                    },
-                },
+                Ok(info) => {
+                    let requested = audio_quality(quality);
+                    if info.audio_quality != requested {
+                        log::info!(
+                            "TIDAL serves {} when {} is requested",
+                            info.audio_quality.as_ref(),
+                            requested.as_ref()
+                        );
+                    }
+                    match source_from_manifest(&info.manifest_mime_type, &info.manifest) {
+                        Ok(source) => return Ok(source),
+                        Err(error) => match quality.lower() {
+                            // A DASH or encrypted manifest at this
+                            // quality can still serve a lower one.
+                            Some(lower) if error.fallback => quality = lower,
+                            _ => return Err(error.message),
+                        },
+                    }
+                }
                 Err(error) => match quality.lower() {
                     Some(lower) if quality_fallback(&error) => quality = lower,
                     _ => return Err(map_error(&error)),
@@ -859,6 +869,9 @@ fn map_error(error: &TidalError) -> String {
         TidalError::OAuth { error, .. } if error == "invalid_client" => {
             "TIDAL refused the client credentials. Check tidal.client_id and tidal.client_secret."
                 .to_string()
+        }
+        TidalError::OAuth { description, .. } if !description.trim().is_empty() => {
+            format!("TIDAL refused the login: {}", description.trim())
         }
         TidalError::OAuth { .. } => {
             "TIDAL refused the login. Check the credentials and start again.".to_string()
@@ -1498,5 +1511,23 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.contains("must both be set"));
+    }
+
+    #[test]
+    fn oauth_errors_keep_the_description() {
+        let error = TidalError::OAuth {
+            error: "invalid_request".to_string(),
+            description: "Client is not a Limited Input Device client".to_string(),
+        };
+        assert_eq!(
+            map_error(&error),
+            "TIDAL refused the login: Client is not a Limited Input Device client"
+        );
+
+        let invalid_client = TidalError::OAuth {
+            error: "invalid_client".to_string(),
+            description: "ignored".to_string(),
+        };
+        assert!(map_error(&invalid_client).contains("client credentials"));
     }
 }
