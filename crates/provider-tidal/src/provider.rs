@@ -27,7 +27,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -56,6 +56,18 @@ const LOGIN_REQUIRED: &str = "TIDAL login is required. Log in from the web UI.";
 const OFFLINE: &str = "offline mode is on";
 /// Error text for a playlist edit. TIDAL playlists are read-only.
 const READ_ONLY: &str = "TIDAL playlists are read-only in recvrd";
+/// Largest saved session file the provider reads.
+const MAX_SESSION_BYTES: u64 = 64 * 1024;
+/// Largest manifest body the provider decodes.
+const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+/// Largest provider error text the daemon returns to a client.
+const MAX_ERROR_CHARS: usize = 200;
+/// Longest device login window the provider accepts.
+const MAX_LOGIN_SECONDS: u64 = 3600;
+/// TIDAL API request timeout.
+const TIDAL_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+/// TIDAL connection timeout.
+const TIDAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A device login that waits for the user.
 struct PendingLogin {
@@ -71,10 +83,26 @@ struct State {
     pending: Mutex<Option<PendingLogin>>,
     last_error: Mutex<Option<String>>,
     generation: Mutex<u64>,
+    session_lock: Mutex<()>,
+    login_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     offline: AtomicBool,
-    /// True after logout. A late token refresh from the old
-    /// client must not restore the session file.
+    /// Client generation. A token refresh from an old client must
+    /// not save its session over the current one.
+    epoch: AtomicU64,
+    /// True after logout or session invalidation. A late token
+    /// refresh from an old client must not restore the session file.
     revoked: AtomicBool,
+}
+
+fn build_http_client(
+    timeout: Duration,
+    connect_timeout: Duration,
+) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(connect_timeout)
+        .build()
+        .map_err(|error| format!("could not build the TIDAL HTTP client: {error}"))
 }
 
 /// The TIDAL provider.
@@ -99,10 +127,7 @@ impl TidalProvider {
         }
         let client_id = config.client_id.clone().unwrap_or_default();
         let client_secret = config.client_secret.clone().unwrap_or_default();
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|error| format!("could not build the TIDAL HTTP client: {error}"))?;
+        let http = build_http_client(TIDAL_HTTP_TIMEOUT, TIDAL_CONNECT_TIMEOUT)?;
         let provider = Self {
             client_id: client_id.trim().to_string(),
             client_secret: client_secret.trim().to_string(),
@@ -116,7 +141,10 @@ impl TidalProvider {
                 pending: Mutex::new(None),
                 last_error: Mutex::new(None),
                 generation: Mutex::new(0),
+                session_lock: Mutex::new(()),
+                login_task: Mutex::new(None),
                 offline: AtomicBool::new(false),
+                epoch: AtomicU64::new(0),
                 revoked: AtomicBool::new(false),
             }),
         };
@@ -144,14 +172,19 @@ impl TidalProvider {
     fn build_client(&self, session: Option<Authz>) -> TidalClient {
         let session_path = self.session_path.clone();
         let state = self.state.clone();
+        let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         let mut client = TidalClient::new(self.client_id.clone())
+            .with_client(self.http.clone())
             .with_client_secret(self.client_secret.clone())
             .with_authz_refresh_callback(move |authz| {
-                if authz.user_id.is_some()
-                    && !state.revoked.load(Ordering::SeqCst)
-                    && let Err(error) = save_session(&session_path, &authz)
-                {
-                    log::warn!("could not save the TIDAL session: {error}");
+                if authz.user_id.is_some() {
+                    let _guard = state.session_lock.lock().unwrap();
+                    if state.epoch.load(Ordering::SeqCst) == epoch
+                        && !state.revoked.load(Ordering::SeqCst)
+                        && let Err(error) = save_session(&session_path, &authz)
+                    {
+                        log::warn!("could not save the TIDAL session: {error}");
+                    }
                 }
             });
         if let Some(url) = &self.api_base_url {
@@ -201,46 +234,70 @@ impl TidalProvider {
     /// link and the user code.
     pub async fn start_login(&self) -> Result<TidalLoginStatus, String> {
         self.check_online()?;
-        self.state.revoked.store(false, Ordering::SeqCst);
         if self.logged_in() {
             return Ok(self.login_status());
         }
-        let client = self.client();
-        let device = client
-            .device_authorization()
-            .await
-            .map_err(|error| self.note_error(&error))?;
-        let generation = {
-            let mut current = self.state.generation.lock().unwrap();
-            *current += 1;
-            *current
+        let generation = self.begin_login_attempt();
+        let client = Arc::new(self.build_client(None));
+        *self.state.client.write().unwrap() = client.clone();
+        let device = match client.device_authorization().await {
+            Ok(device) => device,
+            Err(error) => {
+                let message = map_error(&error);
+                if self.is_current_generation(generation) {
+                    *self.state.last_error.lock().unwrap() = Some(message.clone());
+                }
+                return Err(message);
+            }
         };
+        if !self.is_current_generation(generation) {
+            return Ok(self.login_status());
+        }
+        self.check_online()?;
+        if self.logged_in() {
+            return Ok(self.login_status());
+        }
+        let Some(url) = safe_tidal_url(&device.url) else {
+            let message = "TIDAL sent an invalid login link.".to_string();
+            *self.state.last_error.lock().unwrap() = Some(message.clone());
+            return Err(message);
+        };
+        let expires_in = device.expires_in.min(MAX_LOGIN_SECONDS);
         *self.state.last_error.lock().unwrap() = None;
         *self.state.pending.lock().unwrap() = Some(PendingLogin {
-            url: device.url.clone(),
+            url,
             user_code: device.user_code.clone(),
-            expires_at: Instant::now() + Duration::from_secs(device.expires_in),
+            expires_at: Instant::now() + Duration::from_secs(expires_in),
         });
         let state = self.state.clone();
         let session_path = self.session_path.clone();
-        tokio::spawn(async move {
+        let device_code = device.device_code;
+        let interval = device.interval;
+        let handle = tokio::spawn(async move {
             let result = client
-                .wait_for_authorization(&device.device_code, device.expires_in, device.interval)
+                .wait_for_authorization(&device_code, expires_in, interval)
                 .await;
-            // A logout or a newer login owns the state now. The
-            // old task must not restore a session.
+            let _guard = state.session_lock.lock().unwrap();
+            // A logout, an offline switch or a newer login owns the
+            // state now. The old task must not restore a session.
             if *state.generation.lock().unwrap() != generation {
                 return;
             }
             *state.pending.lock().unwrap() = None;
+            if state.offline.load(Ordering::SeqCst) || state.revoked.load(Ordering::SeqCst) {
+                return;
+            }
             match result {
                 Ok(token) => {
                     *state.last_error.lock().unwrap() = None;
                     if let Err(error) = save_session(&session_path, &token.authz()) {
                         log::warn!("could not save the TIDAL session: {error}");
-                        *state.last_error.lock().unwrap() = Some(format!(
-                            "TIDAL login worked, but the session did not save: {error}"
-                        ));
+                        let message =
+                            format!("TIDAL login worked, but the session did not save: {error}");
+                        *state.last_error.lock().unwrap() = Some(message);
+                        state.revoked.store(true, Ordering::SeqCst);
+                        *state.client.write().unwrap() = Arc::new(TidalClient::new(String::new()));
+                        let _ = remove_session_files(&session_path);
                     } else {
                         log::info!("TIDAL login complete");
                     }
@@ -250,7 +307,47 @@ impl TidalProvider {
                 }
             }
         });
+        *self.state.login_task.lock().unwrap() = Some(handle);
         Ok(self.login_status())
+    }
+
+    /// Start a fresh login attempt and cancel the previous one.
+    fn begin_login_attempt(&self) -> u64 {
+        self.state.revoked.store(false, Ordering::SeqCst);
+        let generation = self.cancel_pending_login();
+        *self.state.last_error.lock().unwrap() = None;
+        generation
+    }
+
+    /// Cancel a pending login and stop its polling task.
+    fn cancel_pending_login(&self) -> u64 {
+        let generation = {
+            let mut current = self.state.generation.lock().unwrap();
+            *current += 1;
+            *current
+        };
+        if let Some(handle) = self.state.login_task.lock().unwrap().take() {
+            handle.abort();
+        }
+        *self.state.pending.lock().unwrap() = None;
+        generation
+    }
+
+    fn is_current_generation(&self, generation: u64) -> bool {
+        *self.state.generation.lock().unwrap() == generation
+    }
+
+    /// Drop the user session and the saved tokens.
+    fn invalidate_session(&self, message: String) {
+        self.state.revoked.store(true, Ordering::SeqCst);
+        self.cancel_pending_login();
+        let _guard = self.state.session_lock.lock().unwrap();
+        *self.state.last_error.lock().unwrap() = Some(message);
+        let client = self.build_client(None);
+        *self.state.client.write().unwrap() = Arc::new(client);
+        if let Err(error) = remove_session_files(&self.session_path) {
+            log::warn!("{error}");
+        }
     }
 
     /// Report the login state. A pending login carries the
@@ -293,26 +390,23 @@ impl TidalProvider {
     /// session file and cancels a pending login.
     pub fn logout(&self) -> TidalLoginStatus {
         self.state.revoked.store(true, Ordering::SeqCst);
-        {
-            let mut current = self.state.generation.lock().unwrap();
-            *current += 1;
-        }
-        *self.state.pending.lock().unwrap() = None;
+        self.cancel_pending_login();
+        let _guard = self.state.session_lock.lock().unwrap();
         *self.state.last_error.lock().unwrap() = None;
         let client = self.build_client(None);
         *self.state.client.write().unwrap() = Arc::new(client);
-        match std::fs::remove_file(&self.session_path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => log::warn!("could not delete the TIDAL session file: {error}"),
+        if let Err(error) = remove_session_files(&self.session_path) {
+            *self.state.last_error.lock().unwrap() = Some(error);
         }
+        drop(_guard);
         self.login_status()
     }
 
-    /// Record a login error and return its text.
-    fn note_error(&self, error: &TidalError) -> String {
+    fn provider_error(&self, error: &TidalError) -> String {
         let message = map_error(error);
-        *self.state.last_error.lock().unwrap() = Some(message.clone());
+        if is_auth_failure(error) {
+            self.invalidate_session(message.clone());
+        }
         message
     }
 
@@ -326,7 +420,7 @@ impl TidalProvider {
         loop {
             let page = fetch(items.len() as u32, PAGE_SIZE)
                 .await
-                .map_err(|error| map_error(&error))?;
+                .map_err(|error| self.provider_error(&error))?;
             let total = page.total;
             let count = page.items.len();
             items.extend(page.items);
@@ -361,7 +455,7 @@ impl TidalProvider {
         let album = client
             .album(album_id)
             .await
-            .map_err(|error| map_error(&error))?;
+            .map_err(|error| self.provider_error(&error))?;
         let tracks = self
             .read_pages(|offset, limit| {
                 let client = client.clone();
@@ -386,7 +480,7 @@ impl TidalProvider {
         let playlist = client
             .playlist(uuid)
             .await
-            .map_err(|error| map_error(&error))?;
+            .map_err(|error| self.provider_error(&error))?;
         let uuid = uuid.to_string();
         let tracks = self
             .read_pages(|offset, limit| {
@@ -440,9 +534,17 @@ impl TidalProvider {
                 }
                 Err(error) => match quality.lower() {
                     Some(lower) if quality_fallback(&error) => quality = lower,
-                    _ => return Err(map_error(&error)),
+                    _ => return Err(self.provider_error(&error)),
                 },
             }
+        }
+    }
+}
+
+impl Drop for TidalProvider {
+    fn drop(&mut self) {
+        if let Some(handle) = self.state.login_task.lock().unwrap().take() {
+            handle.abort();
         }
     }
 }
@@ -490,7 +592,7 @@ impl MusicApi for TidalProvider {
         let favorites = client
             .favorite_tracks(Some(0), Some(1), None, None)
             .await
-            .map_err(|error| map_error(&error))?;
+            .map_err(|error| self.provider_error(&error))?;
         let user_playlists = self
             .read_pages(|offset, limit| {
                 let client = client.clone();
@@ -557,7 +659,7 @@ impl MusicApi for TidalProvider {
         let results = client
             .search(search)
             .await
-            .map_err(|error| map_error(&error))?;
+            .map_err(|error| self.provider_error(&error))?;
         let tracks = results
             .tracks
             .items
@@ -581,7 +683,7 @@ impl MusicApi for TidalProvider {
         let track = client
             .track(track_id)
             .await
-            .map_err(|error| map_error(&error))?;
+            .map_err(|error| self.provider_error(&error))?;
         Ok(TrackDetail {
             track: track_from_tidal(&track, None),
             description: None,
@@ -590,6 +692,10 @@ impl MusicApi for TidalProvider {
 
     async fn set_offline(&self, enabled: bool) -> Result<(), String> {
         self.state.offline.store(enabled, Ordering::SeqCst);
+        if enabled {
+            self.cancel_pending_login();
+            let _guard = self.state.session_lock.lock().unwrap();
+        }
         Ok(())
     }
 
@@ -662,7 +768,7 @@ impl MusicApi for TidalProvider {
             client.remove_favorite_track(track_id).await
         };
         result.map_err(|error| {
-            let message = map_error(&error);
+            let message = self.provider_error(&error);
             if message.contains("session expired") || message.contains("login is required") {
                 PlaylistEditError::AuthExpired(message)
             } else {
@@ -708,9 +814,18 @@ impl CoverFetcher for TidalProvider {
         }
         let track_id = key.id.parse::<u64>().ok()?;
         let client = self.ready_client().ok()?;
-        let track = client.track(track_id).await.ok()?;
+        let track = match client.track(track_id).await {
+            Ok(track) => track,
+            Err(error) => {
+                self.provider_error(&error);
+                return None;
+            }
+        };
         let url = cover_url(track.album.cover.as_deref())?;
-        let response = self.http.get(url).send().await.ok()?;
+        let mut response = self.http.get(url).send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
         if !response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -719,9 +834,28 @@ impl CoverFetcher for TidalProvider {
         {
             return None;
         }
-        let bytes = response.bytes().await.ok()?;
-        (bytes.len() >= MIN_COVER_BYTES && bytes.len() <= MAX_COVER_BYTES).then(|| bytes.to_vec())
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_COVER_BYTES as u64)
+        {
+            return None;
+        }
+        let bytes = read_limited_body(&mut response, MAX_COVER_BYTES).await?;
+        (bytes.len() >= MIN_COVER_BYTES).then_some(bytes)
     }
+}
+
+/// Read a response body up to a fixed byte cap.
+async fn read_limited_body(response: &mut reqwest::Response, max: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        let next = bytes.len().checked_add(chunk.len())?;
+        if next > max {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(bytes)
 }
 
 fn check_provider(provider: ProviderId) -> Result<(), String> {
@@ -812,6 +946,12 @@ fn source_from_manifest(mime_type: &str, manifest: &str) -> Result<TrackSource, 
             fallback: true,
         });
     }
+    if manifest.len() > MAX_MANIFEST_BYTES {
+        return Err(ManifestError {
+            message: "TIDAL sent a manifest that is too large.".to_string(),
+            fallback: false,
+        });
+    }
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(manifest.as_bytes())
         .map_err(|_| ManifestError {
@@ -822,7 +962,8 @@ fn source_from_manifest(mime_type: &str, manifest: &str) -> Result<TrackSource, 
         message: "TIDAL sent a manifest the daemon cannot read".to_string(),
         fallback: false,
     })?;
-    if !bts.encryption_type.is_empty() && !bts.encryption_type.eq_ignore_ascii_case("NONE") {
+    let encryption = bts.encryption_type.trim();
+    if !encryption.is_empty() && !encryption.eq_ignore_ascii_case("NONE") {
         return Err(ManifestError {
             message: "TIDAL sent an encrypted stream. Recvrd cannot play it.".to_string(),
             fallback: true,
@@ -832,7 +973,8 @@ fn source_from_manifest(mime_type: &str, manifest: &str) -> Result<TrackSource, 
         message: "TIDAL sent a manifest with no stream URL".to_string(),
         fallback: false,
     })?;
-    let mime = if bts.mime_type.is_empty() {
+    validate_stream_url(&url)?;
+    let mime = if bts.mime_type.trim().is_empty() {
         None
     } else {
         Some(bts.mime_type)
@@ -845,6 +987,62 @@ fn source_from_manifest(mime_type: &str, manifest: &str) -> Result<TrackSource, 
         seekable: true,
         kind: MediaKind::Audio,
     })
+}
+
+fn validate_stream_url(value: &str) -> Result<(), ManifestError> {
+    let invalid = || ManifestError {
+        message: "TIDAL sent a stream URL outside its network.".to_string(),
+        fallback: false,
+    };
+    let url = reqwest::Url::parse(value).map_err(|_| invalid())?;
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let tidal_host = host == "tidal.com" || host.ends_with(".tidal.com");
+    let valid = url.scheme() == "https"
+        && tidal_host
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none();
+    if valid { Ok(()) } else { Err(invalid()) }
+}
+
+fn safe_tidal_url(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let url = reqwest::Url::parse(trimmed).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    let valid = url.scheme() == "https"
+        && (host == "tidal.com" || host.ends_with(".tidal.com"))
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none();
+    valid.then(|| trimmed.to_string())
+}
+
+fn safe_http_url(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let url = reqwest::Url::parse(trimmed).ok()?;
+    ((url.scheme() == "http" || url.scheme() == "https") && url.host().is_some())
+        .then(|| trimmed.to_string())
+}
+
+fn bounded_text(value: &str) -> String {
+    let text: String = value
+        .trim()
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    if text.chars().count() <= MAX_ERROR_CHARS {
+        text
+    } else {
+        let mut short: String = text.chars().take(MAX_ERROR_CHARS).collect();
+        short.push_str("...");
+        short
+    }
 }
 
 /// Map a TIDAL error to clear text. The text never holds a
@@ -870,8 +1068,11 @@ fn map_error(error: &TidalError) -> String {
             "TIDAL refused the client credentials. Check tidal.client_id and tidal.client_secret."
                 .to_string()
         }
+        TidalError::OAuth { error, .. } if error == "invalid_grant" || error == "invalid_token" => {
+            "The TIDAL session expired. Log in again from the web UI.".to_string()
+        }
         TidalError::OAuth { description, .. } if !description.trim().is_empty() => {
-            format!("TIDAL refused the login: {}", description.trim())
+            format!("TIDAL refused the login: {}", bounded_text(description))
         }
         TidalError::OAuth { .. } => {
             "TIDAL refused the login. Check the credentials and start again.".to_string()
@@ -883,10 +1084,10 @@ fn map_error(error: &TidalError) -> String {
                 .to_string(),
             404 => "TIDAL does not have this item".to_string(),
             429 => "TIDAL rate limit reached. Wait and try again.".to_string(),
-            _ if api.user_message.is_empty() => {
+            _ if api.user_message.trim().is_empty() => {
                 format!("TIDAL request failed with status {}", api.status)
             }
-            _ => format!("TIDAL request failed: {}", api.user_message),
+            _ => format!("TIDAL request failed: {}", bounded_text(&api.user_message)),
         },
         TidalError::Http(_) => {
             "The TIDAL request did not reach the network. Check the connection.".to_string()
@@ -895,12 +1096,36 @@ fn map_error(error: &TidalError) -> String {
     }
 }
 
+fn is_auth_failure(error: &TidalError) -> bool {
+    match error {
+        TidalError::UserAuthenticationRequired
+        | TidalError::NoAccessTokenAvailable
+        | TidalError::NoAuthzToken => true,
+        TidalError::TidalApiError(api) => api.status == 401,
+        TidalError::OAuth { error, .. } => matches!(
+            error.as_str(),
+            "invalid_grant" | "invalid_token" | "invalid_client" | "unauthorized_client"
+        ),
+        _ => false,
+    }
+}
+
 /// Load the saved session. A missing or unreadable file means
 /// no session. The file content never reaches the log.
 fn load_session(path: &Path) -> Option<Authz> {
+    if !restrict_session_permissions(path) {
+        return None;
+    }
+    let metadata = std::fs::metadata(path).ok()?;
+    if metadata.len() > MAX_SESSION_BYTES {
+        log::warn!("the TIDAL session file is too large; log in again");
+        return None;
+    }
     let text = std::fs::read_to_string(path).ok()?;
     match serde_json::from_str::<Authz>(&text) {
-        Ok(authz) if authz.user_id.is_some() => Some(authz),
+        Ok(authz) if authz.user_id.is_some() && !authz.access_token.trim().is_empty() => {
+            Some(authz)
+        }
         Ok(_) => {
             log::warn!("the TIDAL session file holds no user session");
             None
@@ -910,6 +1135,42 @@ fn load_session(path: &Path) -> Option<Authz> {
             None
         }
     }
+}
+
+#[cfg(unix)]
+fn restrict_session_permissions(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return true;
+    };
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o077 == 0 {
+        return true;
+    }
+    log::warn!("the TIDAL session file is accessible to other users; restricting it to the owner");
+    if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        log::warn!("could not restrict the TIDAL session file: {error}");
+        return false;
+    }
+    true
+}
+
+#[cfg(not(unix))]
+fn restrict_session_permissions(_path: &Path) -> bool {
+    true
+}
+
+fn remove_session_files(path: &Path) -> Result<(), String> {
+    for file in [path.to_path_buf(), path.with_extension("json.tmp")] {
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("could not delete the TIDAL session file: {error}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Save the session with owner-only permissions. The write goes
@@ -922,9 +1183,15 @@ fn save_session(path: &Path, authz: &Authz) -> Result<(), String> {
             .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
     }
     let temp = path.with_extension("json.tmp");
-    write_owner_only(&temp, &text)?;
-    std::fs::rename(&temp, path)
-        .map_err(|error| format!("could not replace {}: {error}", path.display()))
+    if let Err(error) = write_owner_only(&temp, &text) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("could not replace {}: {error}", path.display()));
+    }
+    Ok(())
 }
 
 /// Write a file with owner-only permissions on Unix.
@@ -954,7 +1221,12 @@ fn write_owner_only(path: &Path, text: &str) -> Result<(), String> {
 
 /// Build the cover image URL for a TIDAL image ID.
 fn cover_url(cover: Option<&str>) -> Option<String> {
-    cover.map(|cover| {
+    let cover = cover?;
+    let valid = (1..=64).contains(&cover.len())
+        && cover
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    valid.then(|| {
         format!(
             "https://resources.tidal.com/images/{}/640x640.jpg",
             cover.replace('-', "/")
@@ -988,7 +1260,7 @@ fn track_from_tidal(track: &TidalTrack, liked: Option<bool>) -> Track {
         metadata: Some(Box::new(TrackMetadata {
             image_url: cover_url(track.album.cover.as_deref()),
             published_at: track.album.release_date.clone(),
-            website_url: track.url.clone(),
+            website_url: track.url.as_deref().and_then(safe_http_url),
             year: track
                 .album
                 .release_date
@@ -1008,7 +1280,9 @@ fn playlist_from_album(album: &Album) -> Playlist {
         id: format!("{ALBUM_PREFIX}{}", album.id),
         name: album.title.clone(),
         subtitle: artist_names(&album.artists),
-        image_url: album.cover_url(640, 640),
+        image_url: album
+            .cover_url(640, 640)
+            .and_then(|url| safe_http_url(&url)),
         author: Some(artist_names(&album.artists)),
         item_count: Some(album.number_of_tracks),
         ..Default::default()
@@ -1016,15 +1290,25 @@ fn playlist_from_album(album: &Album) -> Playlist {
 }
 
 fn playlist_from_tidal(playlist: &TidalPlaylist) -> Playlist {
+    let image_url = playlist
+        .custom_image_url
+        .as_deref()
+        .and_then(safe_http_url)
+        .or_else(|| {
+            playlist
+                .square_image_url(640)
+                .and_then(|url| safe_http_url(&url))
+        })
+        .or_else(|| {
+            playlist
+                .image_url(640, 640)
+                .and_then(|url| safe_http_url(&url))
+        });
     Playlist {
         id: playlist.uuid.clone(),
         name: playlist.title.clone(),
         subtitle: format!("{} tracks", playlist.number_of_tracks),
-        image_url: playlist
-            .custom_image_url
-            .clone()
-            .or_else(|| playlist.square_image_url(640))
-            .or_else(|| playlist.image_url(640, 640)),
+        image_url,
         description: (!playlist.description.is_empty()).then(|| playlist.description.clone()),
         item_count: Some(playlist.number_of_tracks),
         ..Default::default()
@@ -1210,10 +1494,10 @@ mod tests {
 
     #[test]
     fn manifest_parses_bts_and_rejects_dash() {
-        let body = r#"{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["https://example.com/a.flac?sig=1"]}"#;
+        let body = r#"{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["https://amz-pr-fa.audio.tidal.com/a.flac?sig=1"]}"#;
         let encoded = base64::engine::general_purpose::STANDARD.encode(body);
         let source = source_from_manifest("application/vnd.tidal.bts", &encoded).unwrap();
-        assert_eq!(source.url, "https://example.com/a.flac?sig=1");
+        assert_eq!(source.url, "https://amz-pr-fa.audio.tidal.com/a.flac?sig=1");
         assert_eq!(source.mime.as_deref(), Some("audio/flac"));
         assert!(source.seekable);
 
@@ -1221,7 +1505,7 @@ mod tests {
         assert!(dash.fallback);
 
         let encrypted = base64::engine::general_purpose::STANDARD.encode(
-            r#"{"mimeType":"audio/mp4","codecs":"mp4a","encryptionType":"WIDEVINE","urls":["https://example.com/a"]}"#,
+            r#"{"mimeType":"audio/mp4","codecs":"mp4a","encryptionType":"WIDEVINE","urls":["https://amz-pr-fa.audio.tidal.com/a"]}"#,
         );
         let error = source_from_manifest("application/vnd.tidal.bts", &encrypted).unwrap_err();
         assert!(error.fallback);
@@ -1229,12 +1513,91 @@ mod tests {
 
         let broken = source_from_manifest("application/vnd.tidal.bts", "not-base64!").unwrap_err();
         assert!(!broken.fallback);
+
+        for url in [
+            "https://example.com/a.flac",
+            "http://amz-pr-fa.audio.tidal.com/a.flac",
+            "https://user:pass@amz-pr-fa.audio.tidal.com/a.flac",
+            "https://amz-pr-fa.audio.tidal.com:8443/a.flac",
+        ] {
+            let body = format!(
+                r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{url}"]}}"#
+            );
+            let encoded = base64::engine::general_purpose::STANDARD.encode(body);
+            let error = source_from_manifest("application/vnd.tidal.bts", &encoded).unwrap_err();
+            assert!(!error.fallback, "{url}");
+            assert!(error.message.contains("outside"), "{url}");
+        }
+
+        let huge = "A".repeat(MAX_MANIFEST_BYTES + 1);
+        let error = source_from_manifest("application/vnd.tidal.bts", &huge).unwrap_err();
+        assert!(!error.fallback);
+        assert!(error.message.contains("too large"));
+    }
+
+    #[test]
+    fn cover_and_metadata_urls_are_validated() {
+        assert_eq!(
+            cover_url(Some("aaaa-bbbb")),
+            Some("https://resources.tidal.com/images/aaaa/bbbb/640x640.jpg".to_string())
+        );
+        assert!(cover_url(Some("")).is_none());
+        assert!(cover_url(Some("../evil")).is_none());
+        assert!(cover_url(Some("aaaa?x")).is_none());
+
+        assert_eq!(
+            safe_http_url("https://tidal.com/track/1"),
+            Some("https://tidal.com/track/1".to_string())
+        );
+        assert!(safe_http_url("javascript:alert(1)").is_none());
+        assert!(safe_http_url("file:///etc/passwd").is_none());
+        assert!(safe_tidal_url("https://link.tidal.com/ABCD").is_some());
+        assert!(safe_tidal_url("https://example.com/ABCD").is_none());
+    }
+
+    #[tokio::test]
+    async fn cover_body_reader_enforces_a_size_cap() {
+        let mock = mock(Arc::new(|_request: &str, _body: &str| {
+            (200, "0123456789".to_string())
+        }))
+        .await;
+        let client = reqwest::Client::new();
+        let mut response = client.get(&mock.base_url).send().await.unwrap();
+        assert_eq!(
+            read_limited_body(&mut response, 100).await.unwrap(),
+            b"0123456789"
+        );
+        let mut response = client.get(&mock.base_url).send().await.unwrap();
+        assert!(read_limited_body(&mut response, 4).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn tidal_http_client_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 1024];
+            let _ = stream.read(&mut buffer).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let http =
+            build_http_client(Duration::from_millis(100), Duration::from_millis(100)).unwrap();
+        let started = Instant::now();
+        let error = http
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(error.is_timeout(), "{error:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        server.abort();
     }
 
     #[tokio::test]
     async fn quality_falls_back_to_a_lower_tier() {
         let manifest = base64::engine::general_purpose::STANDARD.encode(
-            r#"{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["https://example.com/a.mp4"]}"#,
+            r#"{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["https://amz-pr-fa.audio.tidal.com/a.mp4"]}"#,
         );
         let mock = mock(Arc::new(move |request: &str, _body: &str| {
             if request.contains("audioquality=LOSSLESS") {
@@ -1265,7 +1628,7 @@ mod tests {
             ..Default::default()
         };
         let source = provider.resolve(&track).await.unwrap().unwrap();
-        assert_eq!(source.url, "https://example.com/a.mp4");
+        assert_eq!(source.url, "https://amz-pr-fa.audio.tidal.com/a.mp4");
         let requests = mock.requests.lock().unwrap().clone();
         assert_eq!(requests.len(), 2);
         assert!(requests[0].contains("playbackinfopostpaywall"));
@@ -1529,5 +1892,212 @@ mod tests {
             description: "ignored".to_string(),
         };
         assert!(map_error(&invalid_client).contains("client credentials"));
+
+        let invalid_grant = TidalError::OAuth {
+            error: "invalid_grant".to_string(),
+            description: "Invalid refresh token".to_string(),
+        };
+        assert!(map_error(&invalid_grant).contains("session expired"));
+        assert!(is_auth_failure(&invalid_grant));
+
+        let long = TidalError::OAuth {
+            error: "invalid_request".to_string(),
+            description: "x".repeat(500),
+        };
+        assert!(map_error(&long).chars().count() <= MAX_ERROR_CHARS + 32);
+    }
+
+    #[tokio::test]
+    async fn expired_session_invalidates_and_reports_expired_auth() {
+        let token_calls = Arc::new(AtomicUsize::new(0));
+        let calls = token_calls.clone();
+        let mock = mock(Arc::new(move |request: &str, _body: &str| {
+            if request.contains("/oauth2/token") {
+                calls.fetch_add(1, Ordering::SeqCst);
+                (
+                    400,
+                    r#"{"status":400,"error":"invalid_grant","sub_status":0,
+                    "error_description":"Invalid refresh token"}"#
+                        .to_string(),
+                )
+            } else {
+                (
+                    401,
+                    r#"{"status":401,"subStatus":11003,"userMessage":"Token expired"}"#.to_string(),
+                )
+            }
+        }))
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let session_path = dir.path().join("tidal-session.json");
+        save_session(
+            &session_path,
+            &Authz::new(
+                "expired-access".to_string(),
+                Some("refresh".to_string()),
+                Some(42),
+                Some("US".to_string()),
+                Some(1),
+            ),
+        )
+        .unwrap();
+        let provider = TidalProvider::new(&config(), session_path.clone())
+            .unwrap()
+            .with_base_urls(mock.base_url.clone(), mock.base_url.clone());
+
+        let error = provider
+            .search(ProviderId::Tidal, "song")
+            .await
+            .unwrap_err();
+        assert!(error.contains("session expired"), "{error}");
+        assert_eq!(token_calls.load(Ordering::SeqCst), 1);
+        let auth = provider.auth_status(ProviderId::Tidal).unwrap();
+        assert_eq!(auth.state, AuthState::Expired);
+        assert_eq!(provider.login_status().state, TidalLoginState::Error);
+        assert!(!session_path.exists());
+
+        let requests = mock.requests.lock().unwrap().len();
+        let error = provider
+            .search(ProviderId::Tidal, "song")
+            .await
+            .unwrap_err();
+        assert_eq!(error, LOGIN_REQUIRED);
+        assert_eq!(mock.requests.lock().unwrap().len(), requests);
+    }
+
+    #[tokio::test]
+    async fn offline_cancels_a_pending_login() {
+        let token_calls = Arc::new(AtomicUsize::new(0));
+        let calls = token_calls.clone();
+        let mock = mock(Arc::new(move |request: &str, _body: &str| {
+            if request.contains("/oauth2/device_authorization") {
+                (
+                    200,
+                    r#"{"verificationUriComplete":"link.tidal.com/ABCD","deviceCode":"device",
+                    "expiresIn":60,"userCode":"ABCD","interval":1}"#
+                        .to_string(),
+                )
+            } else if request.contains("/oauth2/token") {
+                calls.fetch_add(1, Ordering::SeqCst);
+                (200, token_json())
+            } else {
+                (404, "{}".to_string())
+            }
+        }))
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let session_path = dir.path().join("tidal-session.json");
+        let provider = TidalProvider::new(&config(), session_path.clone())
+            .unwrap()
+            .with_base_urls(mock.base_url.clone(), mock.base_url.clone());
+        assert_eq!(
+            provider.start_login().await.unwrap().state,
+            TidalLoginState::Pending
+        );
+        provider.set_offline(true).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(token_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(provider.login_status().state, TidalLoginState::LoggedOut);
+        assert!(!session_path.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn logout_during_device_login_does_not_restore_a_pending_login() {
+        let token_calls = Arc::new(AtomicUsize::new(0));
+        let calls = token_calls.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let started_tx = Arc::new(Mutex::new(Some(started_tx)));
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let mock = mock(Arc::new(move |request: &str, _body: &str| {
+            if request.contains("/oauth2/device_authorization") {
+                if let Some(sender) = started_tx.lock().unwrap().take() {
+                    let _ = sender.send(());
+                }
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+                (
+                    200,
+                    r#"{"verificationUriComplete":"link.tidal.com/ABCD","deviceCode":"device",
+                    "expiresIn":60,"userCode":"ABCD","interval":1}"#
+                        .to_string(),
+                )
+            } else if request.contains("/oauth2/token") {
+                calls.fetch_add(1, Ordering::SeqCst);
+                (200, token_json())
+            } else {
+                (404, "{}".to_string())
+            }
+        }))
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let session_path = dir.path().join("tidal-session.json");
+        let provider = Arc::new(
+            TidalProvider::new(&config(), session_path.clone())
+                .unwrap()
+                .with_base_urls(mock.base_url.clone(), mock.base_url.clone()),
+        );
+        let login = {
+            let provider = provider.clone();
+            tokio::spawn(async move { provider.start_login().await })
+        };
+        started_rx.await.unwrap();
+        let status = provider.logout();
+        assert_eq!(status.state, TidalLoginState::LoggedOut);
+        release_tx.send(()).unwrap();
+        let result = login.await.unwrap().unwrap();
+        assert_eq!(result.state, TidalLoginState::LoggedOut);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(provider.login_status().state, TidalLoginState::LoggedOut);
+        assert_eq!(token_calls.load(Ordering::SeqCst), 0);
+        assert!(!session_path.exists());
+    }
+
+    #[test]
+    fn session_file_permissions_are_restricted_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tidal-session.json");
+        let authz = Authz::new(
+            "access".to_string(),
+            Some("refresh".to_string()),
+            Some(42),
+            Some("US".to_string()),
+            Some(4_102_444_800),
+        );
+        std::fs::write(&path, serde_json::to_string(&authz).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let provider = TidalProvider::new(&config(), path.clone()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        assert_eq!(provider.login_status().state, TidalLoginState::LoggedIn);
+    }
+
+    #[test]
+    fn session_without_an_access_token_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tidal-session.json");
+        let authz = Authz::new(
+            String::new(),
+            Some("refresh".to_string()),
+            Some(42),
+            Some("US".to_string()),
+            Some(4_102_444_800),
+        );
+        std::fs::write(&path, serde_json::to_string(&authz).unwrap()).unwrap();
+        let provider = TidalProvider::new(&config(), path).unwrap();
+        assert_eq!(
+            provider.auth_status(ProviderId::Tidal).unwrap().state,
+            AuthState::Missing
+        );
     }
 }

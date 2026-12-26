@@ -34,16 +34,17 @@ Every non-2xx response uses one envelope:
 | Code | HTTP status | Meaning |
 | --- | --- | --- |
 | `bad_request` | 400 | Invalid or out-of-range input |
-| `auth_expired` | 401 | The YouTube Music session expired |
+| `auth_expired` | 401 | The provider session expired |
 | `not_found` | 404 | Unknown playlist or route |
 | `offline_unavailable` | 409 | The request needs a provider or uncached track while offline |
 | `upstream_error` | 502 | Upstream provider request failed |
 | `internal_error` | 500 | Local audio/daemon failure |
 
-`auth_expired` describes the YouTube Music session, not the local API. The
-local API has no authentication. Search and playback still work with an
-expired session. Library reads and playlist edits fail until you refresh
-`headers.txt` and restart the daemon.
+`auth_expired` describes a provider session, not the local API. The local
+API has no authentication. YouTube Music search and playback still work
+with an expired session. TIDAL rejects catalog and playback calls after
+its session expires. The daemon clears an invalid TIDAL session and marks
+the provider as expired. Log in to TIDAL again to restore the provider.
 
 When the YouTube client is unavailable, the daemon has no live auth state.
 The headers file state still appears in `GET /api/status` and
