@@ -8,6 +8,8 @@ import type { HistoryEntry } from '@api/HistoryEntry';
 import type { OkResponse } from '@api/OkResponse';
 import type { OfflineRequest } from '@api/OfflineRequest';
 import type { OpmlImportResult } from '@api/OpmlImportResult';
+import type { PlayFormatRequest } from '@api/PlayFormatRequest';
+import type { PlayTrackRequest } from '@api/PlayTrackRequest';
 import type { PlaybackMode } from '@api/PlaybackMode';
 import type { PlaybackSnapshot } from '@api/PlaybackSnapshot';
 import type { Playlist } from '@api/Playlist';
@@ -73,7 +75,11 @@ export interface RecvrdApi {
   queue(): Promise<Queue>;
   history(): Promise<HistoryEntry[]>;
   playPlaylist(playlistId: string, provider?: ProviderId): Promise<Status>;
-  playTrack(track: Track): Promise<Status>;
+  playTrack(track: Track, options?: { play?: boolean }): Promise<Status>;
+  selectFormat(
+    formatId: string,
+    options?: { position_secs?: number; play?: boolean },
+  ): Promise<Status>;
   queueAdd(track: Track, position?: QueuePosition): Promise<Queue>;
   queueRemove(index: number): Promise<Queue>;
   queueReorder(from: number, to: number): Promise<Queue>;
@@ -288,7 +294,17 @@ export function createApi(baseUrl = ''): RecvrdApi {
     history: () => request<HistoryEntry[]>('/api/history'),
     playPlaylist: (playlistId, provider: ProviderId = 'youtube') =>
       post<Status>('/api/play/playlist', { playlist_id: playlistId, provider }),
-    playTrack: (track) => post<Status>('/api/play/track', { track }),
+    playTrack: (track, options) => {
+      const body: PlayTrackRequest = { track };
+      if (options?.play !== undefined) body.play = options.play;
+      return post<Status>('/api/play/track', body);
+    },
+    selectFormat: (formatId, options) => {
+      const body: PlayFormatRequest = { format_id: formatId };
+      if (options?.position_secs !== undefined) body.position_secs = options.position_secs;
+      if (options?.play !== undefined) body.play = options.play;
+      return post<Status>('/api/play/format', body);
+    },
     queueAdd: (track, position) => post<Queue>('/api/queue', { track, position }),
     queueRemove: (index) => post<Queue>('/api/queue/remove', { index }),
     queueReorder: (from, to) => post<Queue>('/api/queue/reorder', { from, to }),

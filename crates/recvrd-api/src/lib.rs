@@ -800,6 +800,27 @@ pub struct PlayPlaylistRequest {
 #[ts(export)]
 pub struct PlayTrackRequest {
     pub track: Track,
+    /// Start playback immediately. `false` makes the track current and
+    /// paused so a web video player can start it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub play: Option<bool>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PlayFormatRequest {
+    /// The format ID on the current track.
+    pub format_id: String,
+    /// The position to keep after the switch, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number | null")]
+    pub position_secs: Option<f64>,
+    /// Start playback after the switch. Omit it to keep the current state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub play: Option<bool>,
 }
 
 /// Where to insert a queued track.

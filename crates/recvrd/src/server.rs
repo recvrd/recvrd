@@ -15,7 +15,7 @@ use recvrd_api::{
     CreatePlaylistRequest, DownloadStatus, DownloadSummary, ErrorEnvelope, Event, EventKind,
     HistoryEntry as ApiHistoryEntry, LocalPlaylistNameRequest, MovePlaylistTrackRequest, MusicApi,
     OfflineRequest, OkResponse, OpmlImportRequest, OpmlImportResult, OpmlImportSkipped,
-    PlayNextRequest, PlayPlaylistRequest, PlayTrackRequest, PlaybackModeRequest,
+    PlayFormatRequest, PlayNextRequest, PlayPlaylistRequest, PlayTrackRequest, PlaybackModeRequest,
     PlaybackSnapshot as ApiPlaybackSnapshot, PlaybackState, Playlist, PlaylistDetail,
     PlaylistEditError, PlaylistLink, ProviderInfo, Queue as ApiQueue, QueueItem as ApiQueueItem,
     QueuePosition, QueueRequest, RemoveLocalPlaylistTrackRequest, RemovePlaylistTracksRequest,
@@ -327,6 +327,7 @@ pub fn router<S: AudioSink + Send + 'static>(state: AppState<S>) -> Router {
         .route("/api/queue/play-next", post(queue_play_next))
         .route("/api/play/playlist", post(play_playlist))
         .route("/api/play/track", post(play_track))
+        .route("/api/play/format", post(play_format))
         .route("/api/queue/add", post(queue_add))
         .route("/api/pause", post(pause))
         .route("/api/resume", post(resume))
@@ -2262,12 +2263,53 @@ async fn play_track<S: AudioSink + Send + 'static>(
     let track = core_track(request.track);
     let mode = state.settings.mode(track.provider);
     let offline = state.settings.offline();
+    let autoplay = request.play.unwrap_or(true);
     let mut playback = state.playback.lock().await;
-    playback
-        .play_track(track.clone())
+    if autoplay {
+        playback
+            .play_track(track.clone())
+            .await
+            .map_err(playback_failure)?;
+    } else {
+        playback
+            .prepare_track(track.clone())
+            .map_err(playback_failure)?;
+    }
+    if autoplay && !offline && mode != PlaybackMode::Stream && track.provider != ProviderId::Local {
+        state.downloads.queue_tracks(std::slice::from_ref(&track));
+    }
+    Ok(Json(status_from_parts(
+        &state,
+        &playback.snapshot(),
+        &playback.queue_snapshot(),
+    )))
+}
+
+/// Switch the current track to one of its media formats without
+/// restarting the queue or the track. Keep the position and play state.
+async fn play_format<S: AudioSink + Send + 'static>(
+    State(state): State<AppState<S>>,
+    Json(request): Json<PlayFormatRequest>,
+) -> Result<Json<Status>, ApiFailure> {
+    let position = match request.position_secs {
+        Some(secs) => Some(Duration::try_from_secs_f64(secs).map_err(|_| {
+            ApiFailure::bad_request("position must be a finite number of seconds >= 0")
+        })?),
+        None => None,
+    };
+    let mut playback = state.playback.lock().await;
+    let track = playback
+        .select_format(&request.format_id, position, request.play)
         .await
         .map_err(playback_failure)?;
-    if !offline && mode != PlaybackMode::Stream && track.provider != ProviderId::Local {
+    let mode = state.settings.mode(track.provider);
+    let offline = state.settings.offline();
+    if playback.snapshot().status == PlaybackStatus::Playing
+        && !offline
+        && mode != PlaybackMode::Stream
+        && track.provider != ProviderId::Local
+        && track.provider != ProviderId::Tidal
+    {
         state.downloads.queue_tracks(std::slice::from_ref(&track));
     }
     Ok(Json(status_from_parts(
@@ -3039,6 +3081,9 @@ fn playback_failure(error: PlaybackError) -> ApiFailure {
         PlaybackError::IndexOutOfBounds => ApiFailure::bad_request("queue index out of bounds"),
         PlaybackError::InvalidPosition => ApiFailure::bad_request("invalid seek position"),
         PlaybackError::UnsupportedMode(message) => ApiFailure::bad_request(message),
+        PlaybackError::UnknownFormat(format_id) => {
+            ApiFailure::bad_request(format!("unknown media format {format_id}"))
+        }
         PlaybackError::NotCached => {
             ApiFailure::offline_unavailable("track is not cached for offline mode")
         }
@@ -4890,6 +4935,7 @@ mod tests {
             .post(format!("{base}/api/play/track"))
             .json(&PlayTrackRequest {
                 track: tracks[0].clone(),
+                play: None,
             })
             .send()
             .await
@@ -5310,6 +5356,201 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn play_format_switches_the_current_track_in_place() {
+        let downloads = Arc::new(MockDownloads::default());
+        let (base, server) = start_server(test_state_with_downloads(
+            Arc::new(MockMusicApi::default()),
+            downloads.clone(),
+        ))
+        .await;
+        let client = reqwest::Client::new();
+        let track = formatted_media_track(ProviderId::Youtube, "dQw4w9WgXcQ");
+
+        let started: serde_json::Value = client
+            .post(format!("{base}/api/play/track"))
+            .json(&PlayTrackRequest {
+                track: track.clone(),
+                play: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(started["playback"]["state"], "playing");
+        client
+            .post(format!("{base}/api/seek"))
+            .json(&SeekRequest {
+                position_secs: 42.5,
+            })
+            .send()
+            .await
+            .unwrap();
+
+        let video_position = client
+            .post(format!("{base}/api/play/format"))
+            .json(&PlayFormatRequest {
+                format_id: "video-1080p".to_string(),
+                position_secs: Some(42.5),
+                play: Some(false),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert_eq!(video_position["playback"]["state"], "paused");
+        assert_eq!(
+            video_position["playback"]["current"]["track_id"],
+            "dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            video_position["playback"]["current"]["source"]["url"],
+            "https://example.com/video.mp4"
+        );
+        assert_eq!(
+            video_position["playback"]["current"]["source"]["kind"],
+            "video"
+        );
+        assert_eq!(
+            video_position["playback"]["current"]["formats"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let position = video_position["playback"]["position_secs"]
+            .as_f64()
+            .unwrap();
+        assert!((position - 42.5).abs() < 1.0, "position was {position}");
+        assert_eq!(video_position["queue_length"], 1);
+        assert_eq!(
+            downloads
+                .queued_tracks
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .source
+                .as_deref()
+                .unwrap()
+                .kind,
+            recvrd_api::MediaKind::Audio
+        );
+
+        let switched_audio: serde_json::Value = client
+            .post(format!("{base}/api/play/format"))
+            .json(&PlayFormatRequest {
+                format_id: "audio".to_string(),
+                position_secs: Some(50.0),
+                play: Some(true),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(switched_audio["playback"]["state"], "playing");
+        assert_eq!(
+            switched_audio["playback"]["current"]["source"]["url"],
+            "https://example.com/audio.mp3"
+        );
+        let position = switched_audio["playback"]["position_secs"]
+            .as_f64()
+            .unwrap();
+        assert!((position - 50.0).abs() < 1.0, "position was {position}");
+
+        let paused: serde_json::Value = client
+            .post(format!("{base}/api/pause"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(paused["playback"]["state"], "paused");
+        let paused_position = paused["playback"]["position_secs"].as_f64().unwrap();
+        let paused_audio: serde_json::Value = client
+            .post(format!("{base}/api/play/format"))
+            .json(&PlayFormatRequest {
+                format_id: "video-1080p".to_string(),
+                position_secs: None,
+                play: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(paused_audio["playback"]["state"], "paused");
+        assert_eq!(
+            paused_audio["playback"]["current"]["source"]["url"],
+            "https://example.com/video.mp4"
+        );
+        let position = paused_audio["playback"]["position_secs"].as_f64().unwrap();
+        assert!(
+            (position - paused_position).abs() < 0.5,
+            "position was {position}, expected {paused_position}"
+        );
+
+        let unknown = client
+            .post(format!("{base}/api/play/format"))
+            .json(&PlayFormatRequest {
+                format_id: "missing".to_string(),
+                position_secs: None,
+                play: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), reqwest::StatusCode::BAD_REQUEST);
+        let body: serde_json::Value = unknown.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "bad_request");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn play_track_without_play_prepares_a_video_track() {
+        let downloads = Arc::new(MockDownloads::default());
+        let (base, server) = start_server(test_state_with_downloads(
+            Arc::new(MockMusicApi::default()),
+            downloads.clone(),
+        ))
+        .await;
+        let mut track = formatted_media_track(ProviderId::Youtube, "dQw4w9WgXcQ");
+        track.source = Some(Box::new(
+            track
+                .formats
+                .iter()
+                .find(|format| format.source.kind == recvrd_api::MediaKind::Video)
+                .unwrap()
+                .source
+                .clone(),
+        ));
+        let prepared: serde_json::Value = reqwest::Client::new()
+            .post(format!("{base}/api/play/track"))
+            .json(&PlayTrackRequest {
+                track,
+                play: Some(false),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(prepared["playback"]["state"], "paused");
+        assert_eq!(prepared["playback"]["current"]["source"]["kind"], "video");
+        assert_eq!(prepared["playback"]["position_secs"], 0.0);
+        assert!(downloads.queued.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn play_track_transport_and_modes() {
         let (base, server) = start_server(test_state()).await;
         let client = reqwest::Client::new();
@@ -5318,6 +5559,7 @@ mod tests {
             .post(format!("{base}/api/play/track"))
             .json(&PlayTrackRequest {
                 track: track("dQw4w9WgXcQ"),
+                play: None,
             })
             .send()
             .await
@@ -5399,6 +5641,7 @@ mod tests {
                 .post(format!("{base}/api/play/track"))
                 .json(&PlayTrackRequest {
                     track: track(track_id),
+                    play: None,
                 })
                 .send()
                 .await
@@ -6416,6 +6659,7 @@ mod tests {
             .post(format!("{base}/api/play/track"))
             .json(&PlayTrackRequest {
                 track: track("dQw4w9WgXcQ"),
+                play: None,
             })
             .send()
             .await
@@ -8052,6 +8296,7 @@ mod tests {
             .post(format!("{base}/api/play/track"))
             .json(&PlayTrackRequest {
                 track: track("dQw4w9WgXcQ"),
+                play: None,
             })
             .send()
             .await

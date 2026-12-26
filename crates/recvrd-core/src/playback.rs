@@ -186,6 +186,8 @@ pub enum PlaybackError {
     UnsupportedMode(String),
     #[error("track is not available offline")]
     NotCached,
+    #[error("unknown media format: {0}")]
+    UnknownFormat(String),
 }
 
 /// A position sync request for the Podverse queue worker. The
@@ -247,6 +249,9 @@ pub struct PlaybackService<S: AudioSink> {
     events: EventBus,
     wait_for_downloads: bool,
     pending_start: bool,
+    /// Position saved by a format switch that did not start playback.
+    /// The next play command starts the new source at this position.
+    reload_on_resume: Option<Duration>,
     offline: bool,
     settings: Arc<PlaybackSettingsStore>,
     streams: Arc<dyn StreamFactory>,
@@ -322,6 +327,7 @@ impl<S: AudioSink> PlaybackService<S> {
             events,
             wait_for_downloads: false,
             pending_start: false,
+            reload_on_resume: None,
             offline: false,
             settings,
             streams,
@@ -1156,6 +1162,7 @@ impl<S: AudioSink> PlaybackService<S> {
         self.restart_delay = STREAM_RESTART_RETRY;
         self.started_at = None;
         self.pending_start = false;
+        self.reload_on_resume = None;
         self.status = PlaybackStatus::Stopped;
         self.source_kind = None;
         self.current_play = None;
@@ -1167,6 +1174,7 @@ impl<S: AudioSink> PlaybackService<S> {
     }
 
     pub async fn play_playlist(&mut self, tracks: Vec<Track>) -> Result<(), PlaybackError> {
+        self.reload_on_resume = None;
         self.record_current_position();
         self.clear_resume();
         self.queue.replace(tracks);
@@ -1184,10 +1192,113 @@ impl<S: AudioSink> PlaybackService<S> {
         if self.offline && !self.is_cached(&track) {
             return Err(PlaybackError::NotCached);
         }
+        self.reload_on_resume = None;
         self.record_current_position();
         self.clear_resume();
         self.queue.play_now(track);
         self.start_current().await
+    }
+
+    /// Make `track` the current track and pause it at the start. A web
+    /// client uses this to play a video format with its own audio.
+    pub fn prepare_track(&mut self, track: Track) -> Result<(), PlaybackError> {
+        if self.offline && !self.is_cached(&track) {
+            return Err(PlaybackError::NotCached);
+        }
+        self.record_current_position();
+        self.record_current_play(false);
+        self.clear_resume();
+        let _ = self.sink.stop();
+        self.queue.play_now(track.clone());
+        self.status = PlaybackStatus::Paused;
+        self.position = Duration::ZERO;
+        self.started_at = None;
+        self.pending_start = false;
+        self.source_kind = None;
+        self.restart_pending = None;
+        self.restart_at = None;
+        self.restart_delay = STREAM_RESTART_RETRY;
+        self.reload_on_resume = Some(Duration::ZERO);
+        self.record_position(Duration::ZERO);
+        self.begin_play(&track, false);
+        self.publish_all();
+        Ok(())
+    }
+
+    /// Switch the current track to one of its media formats in place.
+    /// Keep the queue and current index. `position` overrides the saved
+    /// position and `play` overrides the play state. Omit both to keep
+    /// the current position and play state.
+    pub async fn select_format(
+        &mut self,
+        format_id: &str,
+        position: Option<Duration>,
+        play: Option<bool>,
+    ) -> Result<Track, PlaybackError> {
+        let current = self
+            .queue
+            .current_track()
+            .cloned()
+            .ok_or(PlaybackError::NoCurrentTrack)?;
+        let format = current
+            .formats
+            .iter()
+            .find(|format| format.id == format_id)
+            .cloned()
+            .ok_or_else(|| PlaybackError::UnknownFormat(format_id.to_string()))?;
+        let key = current.key();
+        let old_source = current.source.clone();
+        let changed = self.queue.set_track_source(&key, format.source);
+        let updated = self
+            .queue
+            .current_track()
+            .cloned()
+            .ok_or(PlaybackError::NoCurrentTrack)?;
+        if !changed {
+            return Ok(updated);
+        }
+        if self.offline && !self.is_cached(&updated) {
+            if let Some(old) = old_source {
+                self.queue.set_track_source(&key, *old);
+            }
+            return Err(PlaybackError::NotCached);
+        }
+        let target =
+            self.clamp_pending_position(position.unwrap_or_else(|| self.current_position()));
+        let should_play = play.unwrap_or(self.status == PlaybackStatus::Playing);
+        if should_play {
+            self.restart_pending = Some(target);
+            self.restart_at = None;
+            self.restart_delay = STREAM_RESTART_RETRY;
+            self.pending_start = false;
+            if let Err(error) = self.start_current().await {
+                self.restart_pending = None;
+                if let Some(old) = old_source {
+                    self.queue.set_track_source(&key, *old);
+                }
+                self.publish_all();
+                return Err(error);
+            }
+            return Ok(updated);
+        }
+        let was_stopped = self.status == PlaybackStatus::Stopped;
+        let _ = self.sink.stop();
+        self.restart_pending = None;
+        self.restart_at = None;
+        self.restart_delay = STREAM_RESTART_RETRY;
+        self.pending_start = false;
+        self.position = target;
+        self.started_at = None;
+        self.source_kind = None;
+        if was_stopped {
+            self.reload_on_resume = None;
+        } else {
+            self.status = PlaybackStatus::Paused;
+            self.reload_on_resume = Some(target);
+        }
+        self.record_position(target);
+        self.publish_all();
+        Ok(updated)
     }
 
     pub fn enqueue(&mut self, track: Track) {
@@ -1245,6 +1356,8 @@ impl<S: AudioSink> PlaybackService<S> {
         self.status = PlaybackStatus::Stopped;
         self.position = Duration::ZERO;
         self.source_kind = None;
+        self.pending_start = false;
+        self.reload_on_resume = None;
         self.restart_pending = None;
         self.clear_resume();
         self.restart_at = None;
@@ -1306,7 +1419,17 @@ impl<S: AudioSink> PlaybackService<S> {
     pub async fn play(&mut self) -> Result<(), PlaybackError> {
         match self.status {
             PlaybackStatus::Playing => Ok(()),
-            PlaybackStatus::Paused => self.resume(),
+            PlaybackStatus::Paused => {
+                if let Some(position) = self.reload_on_resume.take() {
+                    self.restart_pending = Some(position);
+                    self.restart_at = None;
+                    self.restart_delay = STREAM_RESTART_RETRY;
+                    self.pending_start = false;
+                    self.start_current().await
+                } else {
+                    self.resume()
+                }
+            }
             PlaybackStatus::Stopped => self.start_current().await,
         }
     }
@@ -1314,7 +1437,7 @@ impl<S: AudioSink> PlaybackService<S> {
     pub async fn toggle(&mut self) -> Result<(), PlaybackError> {
         match self.status {
             PlaybackStatus::Playing => self.pause(),
-            PlaybackStatus::Paused => self.resume(),
+            PlaybackStatus::Paused => self.play().await,
             PlaybackStatus::Stopped => self.start_current().await,
         }
     }
@@ -1369,6 +1492,14 @@ impl<S: AudioSink> PlaybackService<S> {
     }
 
     pub fn seek(&mut self, position: Duration) -> Result<(), PlaybackError> {
+        if let Some(pending) = self.reload_on_resume.as_mut() {
+            *pending = position;
+            self.position = position;
+            self.started_at = None;
+            self.record_position(position);
+            self.publish_playback();
+            return Ok(());
+        }
         self.sink
             .seek(position)
             .map_err(|error| PlaybackError::Sink(error.to_string()))?;
@@ -1442,6 +1573,7 @@ impl<S: AudioSink> PlaybackService<S> {
             .is_some_and(|track| track.key() == *key)
         {
             self.pending_start = false;
+            self.reload_on_resume = None;
             self.restart_pending = None;
             self.clear_resume();
             self.restart_at = None;
@@ -1482,6 +1614,7 @@ impl<S: AudioSink> PlaybackService<S> {
     }
 
     async fn start_current(&mut self) -> Result<(), PlaybackError> {
+        self.reload_on_resume = None;
         // Skip uncached tracks while offline. The loop advances the
         // current track until it finds a cached track or none remains.
         loop {
@@ -1582,7 +1715,7 @@ impl<S: AudioSink> PlaybackService<S> {
     fn wait_for_download(&mut self) {
         self.pending_start = true;
         self.status = PlaybackStatus::Stopped;
-        self.position = Duration::ZERO;
+        self.position = self.restart_pending.unwrap_or(Duration::ZERO);
         self.started_at = None;
         self.source_kind = None;
         self.publish_all();
@@ -1665,6 +1798,7 @@ impl<S: AudioSink> PlaybackService<S> {
         self.position = Duration::ZERO;
         self.started_at = None;
         self.pending_start = false;
+        self.reload_on_resume = None;
         self.source_kind = None;
         self.events.publish(CoreEvent::Error {
             message: message.clone(),
@@ -1680,6 +1814,7 @@ impl<S: AudioSink> PlaybackService<S> {
         self.position = Duration::ZERO;
         self.started_at = None;
         self.pending_start = false;
+        self.reload_on_resume = None;
         self.source_kind = None;
         self.restart_pending = None;
         self.clear_resume();
@@ -1981,6 +2116,182 @@ mod tests {
         service.on_track_finished().await.unwrap();
         assert_eq!(service.snapshot().current.unwrap().track_id, "video-0");
         assert_eq!(service.sink.plays.len(), 2);
+    }
+
+    fn formatted_track() -> Track {
+        let audio = common_structs::MediaFormat {
+            id: "audio".to_string(),
+            label: "Audio".to_string(),
+            source: TrackSource {
+                url: "https://example.com/audio.mp3".to_string(),
+                mime: Some("audio/mpeg".to_string()),
+                length: Some(10),
+                seekable: true,
+                kind: common_structs::MediaKind::Audio,
+            },
+            bitrate: None,
+            height: None,
+            codecs: None,
+        };
+        let video = common_structs::MediaFormat {
+            id: "video-1080p".to_string(),
+            label: "Video".to_string(),
+            source: TrackSource {
+                url: "https://example.com/video.mp4".to_string(),
+                mime: Some("video/mp4".to_string()),
+                length: Some(20),
+                seekable: true,
+                kind: common_structs::MediaKind::Video,
+            },
+            bitrate: None,
+            height: Some(1080),
+            codecs: None,
+        };
+        Track {
+            provider: ProviderId::Youtube,
+            track_id: "video-0".to_string(),
+            title: "Episode".to_string(),
+            author: "Host".to_string(),
+            album: "Show".to_string(),
+            duration: "3:00".to_string(),
+            source: Some(Box::new(audio.source.clone())),
+            formats: vec![audio, video],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn select_format_keeps_playing_position_and_queue() {
+        let mut service = service();
+        service
+            .play_playlist(vec![formatted_track(), tracks(1)[0].clone()])
+            .await
+            .unwrap();
+        service.seek(Duration::from_secs(42)).unwrap();
+
+        let selected = service
+            .select_format("video-1080p", None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            selected.source.as_deref().unwrap().url,
+            "https://example.com/video.mp4"
+        );
+        let snapshot = service.snapshot();
+        assert_eq!(snapshot.status, PlaybackStatus::Playing);
+        assert_eq!(snapshot.current.unwrap().formats.len(), 2);
+        assert_eq!(service.queue_snapshot().items.len(), 2);
+        assert_eq!(service.queue_snapshot().current, Some(0));
+        assert!((snapshot.position_secs - 42.0).abs() < 1.0);
+        assert_eq!(
+            service.sink.plays.len(),
+            2,
+            "the new format starts without clearing the queue"
+        );
+        assert!(service.sink.seeks.iter().any(|position| {
+            *position >= Duration::from_secs(42) && *position < Duration::from_secs(43)
+        }));
+
+        service.on_track_finished().await.unwrap();
+        let history = service.history();
+        assert_eq!(history.len(), 1);
+        assert!((history[0].played_secs - 42.0).abs() < 2.0);
+    }
+
+    #[tokio::test]
+    async fn select_format_keeps_paused_state_and_position() {
+        let mut service = service();
+        service
+            .play_playlist(vec![formatted_track()])
+            .await
+            .unwrap();
+        service.seek(Duration::from_secs(42)).unwrap();
+        service.pause().unwrap();
+
+        service
+            .select_format("video-1080p", None, None)
+            .await
+            .unwrap();
+        let snapshot = service.snapshot();
+        assert_eq!(snapshot.status, PlaybackStatus::Paused);
+        assert!((snapshot.position_secs - 42.0).abs() < 1.0);
+        assert_eq!(
+            service.sink.plays.len(),
+            1,
+            "a paused format switch must not start another source"
+        );
+        assert!(service.sink.actions.contains(&"stop"));
+
+        service.seek(Duration::from_secs(43)).unwrap();
+        service.play().await.unwrap();
+        let snapshot = service.snapshot();
+        assert_eq!(snapshot.status, PlaybackStatus::Playing);
+        assert!((snapshot.position_secs - 43.0).abs() < 1.0);
+        assert_eq!(service.sink.plays.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn select_format_without_play_pauses_at_the_video_position() {
+        let mut service = service();
+        service
+            .play_playlist(vec![formatted_track()])
+            .await
+            .unwrap();
+        service.seek(Duration::from_secs(42)).unwrap();
+
+        service
+            .select_format("video-1080p", Some(Duration::from_secs(42)), Some(false))
+            .await
+            .unwrap();
+        let snapshot = service.snapshot();
+        assert_eq!(snapshot.status, PlaybackStatus::Paused);
+        assert!((snapshot.position_secs - 42.0).abs() < 1.0);
+        assert_eq!(service.sink.plays.len(), 1);
+        assert!(service.sink.actions.contains(&"stop"));
+
+        service.play().await.unwrap();
+        assert_eq!(service.snapshot().status, PlaybackStatus::Playing);
+        assert_eq!(service.sink.plays.len(), 2);
+        assert!(service.sink.seeks.iter().any(|position| {
+            *position >= Duration::from_secs(42) && *position < Duration::from_secs(43)
+        }));
+    }
+
+    #[tokio::test]
+    async fn select_format_rejects_unknown_formats_without_changing_source() {
+        let mut service = service();
+        service
+            .play_playlist(vec![formatted_track()])
+            .await
+            .unwrap();
+        let source = service.queue_snapshot().items[0].track.source.clone();
+
+        let result = service.select_format("missing", None, None).await;
+        assert!(matches!(result, Err(PlaybackError::UnknownFormat(id)) if id == "missing"));
+        assert_eq!(service.queue_snapshot().items[0].track.source, source);
+    }
+
+    #[tokio::test]
+    async fn prepare_track_sets_the_current_track_paused() {
+        let mut service = service();
+        service.play_playlist(tracks(1)).await.unwrap();
+        service.seek(Duration::from_secs(45)).unwrap();
+        let track = formatted_track();
+
+        service.prepare_track(track.clone()).unwrap();
+        let snapshot = service.snapshot();
+        assert_eq!(snapshot.status, PlaybackStatus::Paused);
+        assert_eq!(snapshot.current.unwrap().track_id, track.track_id);
+        assert_eq!(snapshot.position_secs, 0.0);
+        assert_eq!(service.queue_snapshot().current, Some(1));
+        assert_eq!(service.history().len(), 1);
+
+        service
+            .select_format("audio", Some(Duration::from_secs(12)), Some(true))
+            .await
+            .unwrap();
+        assert_eq!(service.snapshot().status, PlaybackStatus::Playing);
+        assert!((service.snapshot().position_secs - 12.0).abs() < 1.0);
     }
 
     #[tokio::test]

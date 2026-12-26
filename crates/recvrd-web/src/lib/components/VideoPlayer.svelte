@@ -4,6 +4,65 @@
   let { store }: { store: AppStore } = $props();
 
   let error = $state<string | null>(null);
+  let video = $state<HTMLVideoElement | null>(null);
+
+  function attemptPlay(element: HTMLVideoElement): void {
+    try {
+      const result = element.play();
+      if (result && typeof result.catch === 'function') {
+        void result.catch(() => {});
+      }
+    } catch {
+      // Browser autoplay policies can reject play().
+    }
+  }
+
+  function handleLoadedMetadata(): void {
+    const element = video;
+    if (!element) return;
+    error = null;
+    try {
+      element.volume = Math.max(0, Math.min(1, store.volume / 100));
+    } catch {
+      // jsdom does not implement the media volume property.
+    }
+    if (store.videoPositionSecs > 0) {
+      try {
+        element.currentTime = store.videoPositionSecs;
+      } catch {
+        // jsdom does not implement seeking.
+      }
+    }
+    if (store.videoPlaying) attemptPlay(element);
+  }
+
+  function reportState(): void {
+    const element = video;
+    if (!element) return;
+    store.updateVideoState(element.currentTime, !element.paused && !element.ended);
+  }
+
+  function handleEnded(): void {
+    const element = video;
+    const position = element?.duration || store.videoPositionSecs;
+    store.updateVideoState(position, false);
+    store.videoEnded();
+  }
+
+  $effect(() => {
+    void store.videoUrl;
+    error = null;
+  });
+
+  $effect(() => {
+    const element = video;
+    if (!element) return;
+    try {
+      element.volume = Math.max(0, Math.min(1, store.volume / 100));
+    } catch {
+      // jsdom does not implement the media volume property.
+    }
+  });
 </script>
 
 {#if store.videoOpen && store.videoTrack && store.videoFormat && store.videoUrl}
@@ -34,11 +93,18 @@
       {/if}
       <!-- svelte-ignore a11y_media_has_caption -->
       <video
+        bind:this={video}
         controls
-        autoplay
+        autoplay={store.videoPlaying}
         playsinline
         preload="metadata"
         src={store.videoUrl}
+        onloadedmetadata={handleLoadedMetadata}
+        ontimeupdate={reportState}
+        onplay={reportState}
+        onpause={reportState}
+        onseeked={reportState}
+        onended={handleEnded}
         onplaying={() => (error = null)}
         onerror={() => (error = 'The video could not play. Check the source or offline cache.')}
       ></video>

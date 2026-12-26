@@ -120,6 +120,7 @@ configured provider.
 | GET | `/api/history` | Finished plays, newest first |
 | POST | `/api/play/playlist` | Replace the queue with a playlist and play (`{playlist_id, provider}`) |
 | POST | `/api/play/track` | Play a track immediately |
+| POST | `/api/play/format` | Switch the current track format in place (`{format_id}`) |
 | POST | `/api/pause` | Pause (idempotent) |
 | POST | `/api/resume` | Resume or start the current track (idempotent) |
 | POST | `/api/next` | Next track, respecting repeat/shuffle |
@@ -440,8 +441,23 @@ the download cache. Pass the format ID in `format`. The route returns
 `{"ok":true}`. In offline mode, an uncached format returns `409` with code
 `offline_unavailable`. Local files and TIDAL tracks return `400`.
 
-Audio formats use the daemon audio path. The web UI renders video formats.
-The same format model serves live TV and DVR files.
+`POST /api/play/format` switches the current track to one of its formats in
+place. Pass the format ID in `format_id`. The daemon keeps the queue and
+current index. Optional `position_secs` sets the position after the switch.
+Optional `play` sets the play state. Omit both to keep the current position
+and play state. `play: false` switches the source and pauses the daemon at the
+position for client video playback. An unknown format returns `400`. In
+offline mode, an uncached format returns `409` with code
+`offline_unavailable`.
+
+`POST /api/play/track` accepts optional `play: false` to make a track current
+and paused at the start for client video playback.
+
+Audio formats use the daemon audio path. The web UI renders video formats in a
+video element. The video element plays the format audio and picture together.
+The web UI keeps the daemon paused at the same position and starts the audio
+format there when video playback ends or the dialog closes. The same format
+model serves live TV and DVR files.
 
 A playlist response can carry `links` when another configured provider has the
 same feed. The daemon matches normalized feed URLs. The match ignores URL

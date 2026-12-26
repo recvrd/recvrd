@@ -28,6 +28,12 @@
 
 ### Changed
 
+- Add `POST /api/play/format` to switch the current track to another media
+  format in place. The daemon keeps the queue, position and play state.
+- Play the video dialog picture and audio together in sync at the current
+  position. Keep the daemon paused at the same position while video plays.
+  Closing the dialog or choosing an audio format resumes audio at the video
+  position. Video controls stay native.
 - Rename the terminal client from `recvc` to `recvrc`. The `recvc` and `ytmc`
   binaries and the `RECVC_*` and `YTMC_*` variables remain aliases for one
   release.
@@ -39,6 +45,7 @@
   `.part` files when a download stops.
 - Limit automatic downloads to the current track and the next track. Enforce
   the cache limit for queued tracks and keep only the current track.
+- Do not restart the track when switching between audio and video formats.
 - Start remote streams without blocking the Tokio runtime. Slow network
   setup no longer fails with an audio start timeout.
 - Keep signed stream URLs, read chunks and TIDAL API bodies out of the

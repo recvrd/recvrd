@@ -108,6 +108,11 @@
             <p class="facts">{facts.join(' · ')}</p>
           {/if}
           <MediaFormatSelect {store} {track} />
+          {#if store.currentIsVideo && !store.videoOpen}
+            <button class="show-video" onclick={() => store.showVideo()}>
+              Show video
+            </button>
+          {/if}
           {#if published}
             <p class="published muted">Published {published}</p>
           {/if}

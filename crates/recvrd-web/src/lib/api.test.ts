@@ -253,6 +253,14 @@ describe('api client', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
     const api = createApi();
+    await api.selectFormat('video-1080p');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/play/format',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ format_id: 'video-1080p' }),
+      }),
+    );
     expect(api.mediaUrl('podverse', 'a/b', 'video-1080p')).toBe(
       '/api/tracks/podverse/a%2Fb/media?format=video-1080p',
     );
