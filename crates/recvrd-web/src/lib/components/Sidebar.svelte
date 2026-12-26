@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { AppStore } from '../store.svelte';
   import CacheSection from './CacheSection.svelte';
 
@@ -7,10 +8,42 @@
   const libraryActive = $derived(store.view.kind === 'library');
   const queueActive = $derived(store.view.kind === 'queue');
   const historyActive = $derived(store.view.kind === 'history');
+  const localCount = $derived(store.filteredLocalPlaylists.length);
+
+  let createLocalInput: HTMLInputElement | undefined = $state();
+  let importInput: HTMLInputElement | undefined = $state();
+
+  $effect(() => {
+    if (store.createLocalPlaylistOpen) {
+      void tick().then(() => createLocalInput?.focus());
+    }
+  });
 
   function openLiked(): void {
     store.openLibrary();
     store.setFilter('liked');
+  }
+
+  async function createLocal(): Promise<void> {
+    const name = store.createLocalPlaylistName.trim();
+    if (!name) return;
+    if (await store.createLocalPlaylist(name)) {
+      store.closeCreateLocalPlaylist();
+    }
+  }
+
+  async function importOpml(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const opml = await file.text();
+      await store.importLocalPlaylist(opml);
+    } catch {
+      store.notify('error', 'Could not read the OPML file.');
+    } finally {
+      input.value = '';
+    }
   }
 </script>
 
@@ -56,6 +89,92 @@
 
   <div class="playlists">
     <div class="section-title">
+      <span>Local playlists</span>
+      <span class="section-actions">
+        <button
+          class="refresh"
+          aria-label="New local playlist"
+          title="New local playlist"
+          onclick={() => store.openCreateLocalPlaylist()}
+        >
+          +
+        </button>
+        <button
+          class="refresh"
+          aria-label="Import OPML"
+          title="Import OPML"
+          onclick={() => importInput?.click()}
+        >
+          ⇧
+        </button>
+        <input
+          bind:this={importInput}
+          class="import-input"
+          type="file"
+          accept=".opml,application/xml,text/xml"
+          aria-label="Import OPML file"
+          onchange={importOpml}
+        />
+      </span>
+    </div>
+    {#if store.createLocalPlaylistOpen}
+      <form
+        class="inline-local-form"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void createLocal();
+        }}
+      >
+        <input
+          bind:this={createLocalInput}
+          value={store.createLocalPlaylistName}
+          oninput={(event) => (store.createLocalPlaylistName = event.currentTarget.value)}
+          placeholder="Local playlist name"
+          aria-label="New local playlist name"
+          maxlength="150"
+        />
+        <button type="submit" class="accent" disabled={!store.createLocalPlaylistName.trim()}>
+          Create
+        </button>
+        <button type="button" onclick={() => store.closeCreateLocalPlaylist()}>Cancel</button>
+      </form>
+    {/if}
+    <div class="list local-list">
+      {#if store.localPlaylistsLoading && store.localPlaylists.length === 0}
+        {#each [1, 2] as item (item)}
+          <div class="skeleton playlist-skeleton" style:width={`${70 + item * 5}%`}></div>
+        {/each}
+      {:else if store.filteredLocalPlaylists.length === 0}
+        <p class="muted empty">
+          {store.filter ? 'No local playlist matches the filter.' : 'No local playlists.'}
+        </p>
+      {:else}
+        {#each store.filteredLocalPlaylists as playlist, index (playlist.id)}
+          {@const active =
+            store.view.kind === 'local-playlist' && store.view.id === playlist.id}
+          <button
+            class="playlist"
+            class:active
+            class:selected={store.focus === 'sidebar' && index === store.sidebarSelection}
+            aria-current={active ? 'page' : undefined}
+            title={`${playlist.name} — Local playlist`}
+            onclick={() => {
+              store.selectSidebar(index);
+              void store.openLocalPlaylist(playlist.id, playlist.name);
+            }}
+          >
+            <span class="playlist-name">{playlist.name}</span>
+            <span class="playlist-sub">
+              Local playlist
+              {#if playlist.item_count !== undefined}
+                · {playlist.item_count} tracks
+              {/if}
+            </span>
+          </button>
+        {/each}
+      {/if}
+    </div>
+    <div class="section-title provider-playlists">
       <span>Playlists</span>
       <button
         class="refresh"
@@ -92,11 +211,11 @@
           <button
             class="playlist"
             class:active
-            class:selected={store.focus === 'sidebar' && index === store.sidebarSelection}
+            class:selected={store.focus === 'sidebar' && localCount + index === store.sidebarSelection}
             aria-current={active ? 'page' : undefined}
             title={`${playlist.name} — ${playlist.subtitle}`}
             onclick={() => {
-              store.selectSidebar(index);
+              store.selectSidebar(localCount + index);
               void store.openListedPlaylist(playlist);
             }}
           >
@@ -236,6 +355,45 @@
     letter-spacing: 0.1em;
     color: var(--fg-muted);
     padding: 0 0.2rem;
+  }
+
+  .provider-playlists {
+    margin-top: 0.4rem;
+    padding-top: 0.5rem;
+    border-top: 1px dotted var(--border);
+  }
+
+  .section-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.1rem;
+  }
+
+  .import-input {
+    display: none;
+  }
+
+  .inline-local-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+  }
+
+  .inline-local-form input {
+    min-width: 0;
+    flex: 1;
+    font-size: 0.76rem;
+    padding: 0.3rem 0.45rem;
+  }
+
+  .inline-local-form button {
+    padding: 0.15rem 0.45rem;
+    font-size: 0.7rem;
+  }
+
+  .local-list {
+    flex: 0 0 auto;
+    max-height: 10rem;
   }
 
   .refresh {

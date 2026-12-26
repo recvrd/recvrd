@@ -87,7 +87,8 @@ routing fallback. See [docs/web.md](web.md).
   ETags, Last-Modified values and the episode index.
 - **Local playlists**: `playlists.json` in the state directory. It holds
   daemon-local playlists with full track entries, so they survive a provider
-  change. The daemon writes it atomically.
+  change. The daemon writes it atomically. OPML 2.0 export and import shares
+  them; imported URLs are redacted and XML DTDs/entities are rejected.
 - Runtime state: queue, current index, current position, per-track positions,
   volume, shuffle/repeat, written atomically after commands, periodically while
   the daemon runs and on shutdown, then restored on startup (invalid state is
@@ -274,10 +275,11 @@ On Linux the daemon starts a `souvlaki` MPRIS client on a dedicated thread when
 ## MCP
 
 `recvrd mcp` is a stdio proxy to the REST API. It uses `rmcp` and holds no
-playback state. The proxy has 36 tools: search, channel and playlist metadata,
-track detail, playback modes, playlist edits, playback transport, seek,
-shuffle, repeat, queue management, queue add, now playing, volume, download
-status and RSS feed management. It reads the daemon URL from `--url` or
+playback state. The proxy has 47 tools: search, channel and playlist metadata,
+track detail, playback modes, playlist edits, local playlist CRUD, track edits,
+playback and OPML export/import, playback transport, seek, shuffle, repeat,
+queue management, queue add, now playing, volume, download status and RSS feed
+management. It reads the daemon URL from `--url` or
 `RECVRD_URL`, applies a 30-second timeout, and exits when stdin closes. See
 [docs/mcp.md](mcp.md). Lyrics and HTTP transport are post-v1.
 

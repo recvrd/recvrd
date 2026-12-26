@@ -67,10 +67,10 @@
         Add “{store.pickerTrack?.title ?? 'track'}” to a playlist
       </p>
       <div class="results" role="listbox" aria-label="Playlists">
-        {#if store.playlists.length === 0}
+        {#if store.pickerPlaylists.length === 0}
           <p class="hint muted">No playlists yet.</p>
         {:else}
-          {#each store.playlists as playlist, index (playlist.id)}
+          {#each store.pickerPlaylists as entry, index (`${entry.kind}:${entry.playlist.id}`)}
             <div class="result" class:active={index === store.pickerSelection}>
               <button
                 id={`picker-entry-${index}`}
@@ -83,10 +83,12 @@
                   void store.confirmPicker();
                 }}
               >
-                <span class="kind" aria-hidden="true">▤</span>
+                <span class="kind" aria-hidden="true">{entry.kind === 'local' ? '★' : '▤'}</span>
                 <span class="text">
-                  <span class="title">{playlist.name}</span>
-                  <span class="sub muted">{playlist.subtitle}</span>
+                  <span class="title">{entry.playlist.name}</span>
+                  <span class="sub muted">
+                    {entry.kind === 'local' ? 'Local playlist' : entry.playlist.subtitle}
+                  </span>
                 </span>
               </button>
             </div>

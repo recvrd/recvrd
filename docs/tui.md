@@ -41,10 +41,16 @@ reports an auth problem.
 
 ## Views
 
-- **Library** shows the playlists. Press `Enter` to open one. Press `p` to play
-  one.
+- **Library** shows the provider playlists. Press `Enter` to open one. Press
+  `p` to play one.
+- **Local playlists** shows the daemon-local playlists. Press `3` or click the
+  sidebar entry to open it. Press `Enter` to open a local playlist, `p` to
+  play it, `n` to create one, `r` to rename it, and `dd` to delete it.
 - **Playlist** shows the tracks. Press `Enter` to play the selected track.
-  Press `a` to add it to another playlist. Press `J` or `K` to move it.
+  Press `a` to add it to another playlist (the picker lists both provider and
+  local playlists). Press `J` or `K` to move it, and `dd` to remove it. In a
+  local playlist these edits call the local playlist routes. `n` and `r` act
+  on a local playlist when it is open.
 - **Queue** shows the current queue and download state. Press `Enter` to play
   the selected track. Press `J` or `K` to reorder it.
 - **Search** opens with `/` or `Ctrl+K`. Type a query. The client searches
@@ -78,9 +84,9 @@ reports an auth problem.
 | `Ctrl+Left` / `Ctrl+Right` | Previous / next track |
 | `/` or `Ctrl+K` | Open search |
 | `Ctrl+R` | Reload the library and the open playlist |
-| `1` / `2` | Open the library / queue |
+| `1` / `2` / `3` | Open the library / queue / local playlists |
 | `?` | Open help |
-| `Esc` | Close an overlay or return to the library |
+| `Esc` | Close an overlay, return to local playlists or the library |
 | `q` / `Ctrl+C` | Quit |
 
 In the search palette, `Ctrl+X` adds the selected track to the queue. `Ctrl+A`

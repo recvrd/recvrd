@@ -83,6 +83,17 @@ your-mcp-client --server "recvrd mcp"
 | `rss_remove_feed` | `feed_id` | `{ok: true}` |
 | `rss_refresh_feed` | `feed_id` | Refreshed feed |
 | `rss_refresh_feeds` | none | Refreshed feeds |
+| `list_local_playlists` | none | Daemon-local playlist summaries |
+| `get_local_playlist` | `playlist_id` | Local playlist metadata and tracks |
+| `create_local_playlist` | `name` | New local playlist |
+| `rename_local_playlist` | `playlist_id`, `name` | Renamed local playlist |
+| `delete_local_playlist` | `playlist_id` | `{ok: true}` |
+| `add_local_playlist_track` | `playlist_id`, `track` | Updated local playlist |
+| `remove_local_playlist_track` | `playlist_id`, `index` | Updated local playlist |
+| `reorder_local_playlist_track` | `playlist_id`, `from`, `to` | Updated local playlist |
+| `play_local_playlist` | `playlist_id` | Updated status |
+| `export_local_playlist_opml` | `playlist_id` | `{playlist_id, opml}` with OPML 2.0 text |
+| `import_local_playlist_opml` | `opml` | New local playlist with imported tracks and skipped entries |
 
 `track` is the object from `search`, `get_playlist` or the queue:
 `provider`, `track_id`, `title`, `artist`, `album` and `duration`. Providers
@@ -137,7 +148,7 @@ The proxy does not crash on daemon errors. The client shows the message.
 
 ## Scope
 
-The proxy has the 36 tools above. These items are post-v1:
+The proxy has the 47 tools above. These items are post-v1:
 
 - lyrics;
 - streamable HTTP MCP transport;
@@ -151,9 +162,11 @@ cargo test -p recvrd --test mcp_stdio
 ```
 
 The unit tests use an in-process mock daemon. The stdio test starts the real
-binary, performs the MCP handshake, lists 36 tools, calls `now_playing` and
+binary, performs the MCP handshake, lists 47 tools, calls `now_playing` and
 checks that the process exits when stdin closes. The playlist tool tests cover
-the create, rename, delete, add, remove and move calls. The new tool tests
+the create, rename, delete, add, remove and move calls. The local playlist
+tool tests cover the mixed-provider CRUD, track, playback and OPML calls. The
+other tool tests
 cover seek, shuffle, repeat, queue remove, queue reorder, queue play next,
 queue clear, retry download, `get_track`, `set_playback_mode` and `set_offline`. A docs test
 checks that `README.md`, this file and `docs/architecture.md` name every tool

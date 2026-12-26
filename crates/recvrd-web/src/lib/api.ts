@@ -7,6 +7,7 @@ import type { ErrorEnvelope } from '@api/ErrorEnvelope';
 import type { HistoryEntry } from '@api/HistoryEntry';
 import type { OkResponse } from '@api/OkResponse';
 import type { OfflineRequest } from '@api/OfflineRequest';
+import type { OpmlImportResult } from '@api/OpmlImportResult';
 import type { PlaybackMode } from '@api/PlaybackMode';
 import type { PlaybackSnapshot } from '@api/PlaybackSnapshot';
 import type { Playlist } from '@api/Playlist';
@@ -52,6 +53,17 @@ export interface RecvrdApi {
   addPlaylistTracks(id: string, provider: ProviderId, trackIds: string[]): Promise<Track[]>;
   removePlaylistTracks(id: string, indices: number[]): Promise<Track[]>;
   movePlaylistTrack(id: string, from: number, to: number): Promise<Track[]>;
+  localPlaylists(): Promise<Playlist[]>;
+  localPlaylist(id: string): Promise<PlaylistDetail>;
+  createLocalPlaylist(name: string): Promise<Playlist>;
+  updateLocalPlaylist(id: string, name: string): Promise<Playlist>;
+  deleteLocalPlaylist(id: string): Promise<OkResponse>;
+  addLocalPlaylistTrack(id: string, track: Track): Promise<PlaylistDetail>;
+  removeLocalPlaylistTrack(id: string, index: number): Promise<PlaylistDetail>;
+  reorderLocalPlaylistTrack(id: string, from: number, to: number): Promise<PlaylistDetail>;
+  playLocalPlaylist(id: string): Promise<Status>;
+  localPlaylistOpmlUrl(id: string): string;
+  importLocalPlaylist(opml: string): Promise<OpmlImportResult>;
   search(query: string, provider?: ProviderId): Promise<SearchResults>;
   trackDetail(provider: ProviderId, trackId: string): Promise<TrackDetail>;
   trackStats(provider: ProviderId, trackId: string): Promise<TrackStats>;
@@ -203,6 +215,38 @@ export function createApi(baseUrl = ''): RecvrdApi {
         from,
         to,
       }),
+    localPlaylists: () => request<Playlist[]>('/api/local-playlists'),
+    localPlaylist: (id) =>
+      request<PlaylistDetail>(`/api/local-playlists/${encodeURIComponent(id)}`),
+    createLocalPlaylist: (name) =>
+      post<Playlist>('/api/local-playlists', { name }),
+    updateLocalPlaylist: (id, name) =>
+      request<Playlist>(`/api/local-playlists/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ name }),
+      }),
+    deleteLocalPlaylist: (id) =>
+      remove<OkResponse>(`/api/local-playlists/${encodeURIComponent(id)}`),
+    addLocalPlaylistTrack: (id, track) =>
+      post<PlaylistDetail>(`/api/local-playlists/${encodeURIComponent(id)}/tracks`, {
+        track,
+      }),
+    removeLocalPlaylistTrack: (id, index) =>
+      post<PlaylistDetail>(
+        `/api/local-playlists/${encodeURIComponent(id)}/tracks/remove`,
+        { index },
+      ),
+    reorderLocalPlaylistTrack: (id, from, to) =>
+      post<PlaylistDetail>(
+        `/api/local-playlists/${encodeURIComponent(id)}/tracks/reorder`,
+        { from, to },
+      ),
+    playLocalPlaylist: (id) =>
+      post<Status>(`/api/local-playlists/${encodeURIComponent(id)}/play`),
+    localPlaylistOpmlUrl: (id) =>
+      `/api/local-playlists/${encodeURIComponent(id)}/opml`,
+    importLocalPlaylist: (opml) =>
+      post<OpmlImportResult>('/api/local-playlists/import', { opml }),
     search: (query, provider: ProviderId = 'youtube') =>
       request<SearchResults>(
         `/api/search?provider=${encodeURIComponent(provider)}&q=${encodeURIComponent(query)}`,

@@ -16,6 +16,7 @@ use crate::event::{Command, DaemonEvent, ToastLevel};
 enum Failure {
     Cover(TrackKey),
     Playlist(String),
+    LocalPlaylist(String),
     Search(String),
     Toast,
 }
@@ -110,6 +111,9 @@ async fn run_one(
     let failure = match &command {
         Command::LoadCover(key) => Failure::Cover(key.clone()),
         Command::OpenPlaylist(id) | Command::RefreshPlaylist(id) => Failure::Playlist(id.clone()),
+        Command::OpenLocalPlaylist(id) | Command::RefreshLocalPlaylist(id) => {
+            Failure::LocalPlaylist(id.clone())
+        }
         Command::Search(query) => Failure::Search(query.clone()),
         _ => Failure::Toast,
     };
@@ -125,6 +129,10 @@ async fn run_one(
             let event = match failure {
                 Failure::Cover(key) => DaemonEvent::Cover { key, image: None },
                 Failure::Playlist(id) => DaemonEvent::PlaylistError {
+                    id,
+                    message: error.message,
+                },
+                Failure::LocalPlaylist(id) => DaemonEvent::LocalPlaylistError {
                     id,
                     message: error.message,
                 },
@@ -151,6 +159,66 @@ async fn execute(
         Command::RefreshPlaylists => Ok(vec![DaemonEvent::Playlists(
             client.playlists(provider).await?,
         )]),
+        Command::RefreshLocalPlaylists => Ok(vec![DaemonEvent::LocalPlaylists(
+            client.local_playlists().await?,
+        )]),
+        Command::OpenLocalPlaylist(id) | Command::RefreshLocalPlaylist(id) => {
+            Ok(vec![DaemonEvent::LocalPlaylist(
+                client.local_playlist(&id).await?,
+            )])
+        }
+        Command::CreateLocalPlaylist { name } => {
+            client.create_local_playlist(&name).await?;
+            Ok(vec![
+                DaemonEvent::LocalPlaylists(client.local_playlists().await?),
+                DaemonEvent::Toast {
+                    level: ToastLevel::Success,
+                    message: "Local playlist created.".to_string(),
+                },
+            ])
+        }
+        Command::RenameLocalPlaylist { id, name } => {
+            client.update_local_playlist(&id, &name).await?;
+            Ok(vec![
+                DaemonEvent::LocalPlaylist(client.local_playlist(&id).await?),
+                DaemonEvent::LocalPlaylists(client.local_playlists().await?),
+            ])
+        }
+        Command::DeleteLocalPlaylist(id) => {
+            client.delete_local_playlist(&id).await?;
+            Ok(vec![
+                DaemonEvent::LocalPlaylists(client.local_playlists().await?),
+                DaemonEvent::Toast {
+                    level: ToastLevel::Success,
+                    message: "Local playlist deleted.".to_string(),
+                },
+            ])
+        }
+        Command::PlayLocalPlaylist(id) => Ok(vec![DaemonEvent::Status(
+            client.play_local_playlist(&id).await?,
+        )]),
+        Command::AddLocalPlaylistTrack { id, track } => {
+            let detail = client.add_local_playlist_track(&id, track).await?;
+            Ok(vec![
+                DaemonEvent::LocalPlaylist(detail),
+                DaemonEvent::LocalPlaylists(client.local_playlists().await?),
+                DaemonEvent::Toast {
+                    level: ToastLevel::Success,
+                    message: "Track added to the local playlist.".to_string(),
+                },
+            ])
+        }
+        Command::RemoveLocalPlaylistTrack { id, index } => {
+            let detail = client.remove_local_playlist_track(&id, index).await?;
+            Ok(vec![
+                DaemonEvent::LocalPlaylist(detail),
+                DaemonEvent::LocalPlaylists(client.local_playlists().await?),
+            ])
+        }
+        Command::MoveLocalPlaylistTrack { id, from, to } => {
+            let detail = client.reorder_local_playlist_track(&id, from, to).await?;
+            Ok(vec![DaemonEvent::LocalPlaylist(detail)])
+        }
         Command::OpenPlaylist(id) | Command::RefreshPlaylist(id) => {
             Ok(vec![DaemonEvent::Playlist(
                 client.playlist(provider, &id).await?,

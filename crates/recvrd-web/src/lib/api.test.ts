@@ -172,6 +172,77 @@ describe('api client', () => {
     });
   });
 
+  it('calls the local playlist and OPML endpoints', async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response('[]', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApi();
+    const track = makeTrack('v1');
+
+    await api.localPlaylists();
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/local-playlists');
+
+    await api.localPlaylist('lp/1');
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/local-playlists/lp%2F1');
+
+    await api.createLocalPlaylist('Mix');
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/local-playlists');
+    expect(fetchMock.mock.calls[2][1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ name: 'Mix' }),
+    });
+
+    await api.updateLocalPlaylist('lp1', 'New');
+    expect(fetchMock.mock.calls[3][0]).toBe('/api/local-playlists/lp1');
+    expect(fetchMock.mock.calls[3][1]).toMatchObject({
+      method: 'PUT',
+      body: JSON.stringify({ name: 'New' }),
+    });
+
+    await api.deleteLocalPlaylist('lp1');
+    expect(fetchMock.mock.calls[4][0]).toBe('/api/local-playlists/lp1');
+    expect(fetchMock.mock.calls[4][1]).toMatchObject({ method: 'DELETE' });
+
+    await api.addLocalPlaylistTrack('lp1', track);
+    expect(fetchMock.mock.calls[5][0]).toBe('/api/local-playlists/lp1/tracks');
+    expect(fetchMock.mock.calls[5][1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ track }),
+    });
+
+    await api.removeLocalPlaylistTrack('lp1', 2);
+    expect(fetchMock.mock.calls[6][0]).toBe('/api/local-playlists/lp1/tracks/remove');
+    expect(fetchMock.mock.calls[6][1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ index: 2 }),
+    });
+
+    await api.reorderLocalPlaylistTrack('lp1', 0, 1);
+    expect(fetchMock.mock.calls[7][0]).toBe('/api/local-playlists/lp1/tracks/reorder');
+    expect(fetchMock.mock.calls[7][1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ from: 0, to: 1 }),
+    });
+
+    await api.playLocalPlaylist('lp1');
+    expect(fetchMock.mock.calls[8][0]).toBe('/api/local-playlists/lp1/play');
+    expect(fetchMock.mock.calls[8][1]).toMatchObject({ method: 'POST' });
+
+    await api.importLocalPlaylist('<opml version="2.0"/>');
+    expect(fetchMock.mock.calls[9][0]).toBe('/api/local-playlists/import');
+    expect(fetchMock.mock.calls[9][1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ opml: '<opml version="2.0"/>' }),
+    });
+
+    expect(api.localPlaylistOpmlUrl('lp/1')).toBe('/api/local-playlists/lp%2F1/opml');
+  });
+
   it('calls the RSS feed endpoints', async () => {
     const fetchMock = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) =>

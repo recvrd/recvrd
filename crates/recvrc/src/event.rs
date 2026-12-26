@@ -37,6 +37,12 @@ pub enum DaemonEvent {
     Status(Status),
     /// A playlist list response.
     Playlists(Vec<Playlist>),
+    /// A local playlist summary list response.
+    LocalPlaylists(Vec<Playlist>),
+    /// A local playlist detail response.
+    LocalPlaylist(PlaylistDetail),
+    /// A local playlist request failed.
+    LocalPlaylistError { id: String, message: String },
     /// A playlist detail response.
     Playlist(PlaylistDetail),
     /// A playlist request failed.
@@ -94,6 +100,26 @@ impl DaemonEvent {
 pub enum Command {
     /// Reload all playlists.
     RefreshPlaylists,
+    /// Reload the daemon-local playlists.
+    RefreshLocalPlaylists,
+    /// Open one daemon-local playlist.
+    OpenLocalPlaylist(String),
+    /// Reload one daemon-local playlist.
+    RefreshLocalPlaylist(String),
+    /// Create a daemon-local playlist.
+    CreateLocalPlaylist { name: String },
+    /// Rename a daemon-local playlist.
+    RenameLocalPlaylist { id: String, name: String },
+    /// Delete a daemon-local playlist.
+    DeleteLocalPlaylist(String),
+    /// Replace the queue and play a daemon-local playlist.
+    PlayLocalPlaylist(String),
+    /// Add one track to a daemon-local playlist.
+    AddLocalPlaylistTrack { id: String, track: Track },
+    /// Remove one track from a daemon-local playlist.
+    RemoveLocalPlaylistTrack { id: String, index: usize },
+    /// Move one track in a daemon-local playlist.
+    MoveLocalPlaylistTrack { id: String, from: usize, to: usize },
     /// Switch the active provider for library and search requests.
     SetProvider(ProviderId),
     /// Turn the manual offline switch on or off.

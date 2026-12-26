@@ -107,6 +107,7 @@ pub fn layout(area: Rect, banner: bool, sidebar: bool) -> Areas {
 /// Render one frame.
 pub fn render(frame: &mut Frame, app: &mut App) {
     let mut library_state = std::mem::take(&mut app.library_state);
+    let mut local_state = std::mem::take(&mut app.local_state);
     let mut playlist_state = std::mem::take(&mut app.playlist_state);
     let mut queue_state = std::mem::take(&mut app.queue_state);
     let mut sidebar_state = std::mem::take(&mut app.sidebar_state);
@@ -115,22 +116,26 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         frame,
         app,
         &mut library_state,
+        &mut local_state,
         &mut playlist_state,
         &mut queue_state,
         &mut sidebar_state,
         &mut hitmap,
     );
     app.library_state = library_state;
+    app.local_state = local_state;
     app.playlist_state = playlist_state;
     app.queue_state = queue_state;
     app.sidebar_state = sidebar_state;
     app.hitmap = hitmap;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_frame(
     frame: &mut Frame,
     app: &mut App,
     library_state: &mut TableState,
+    local_state: &mut TableState,
     playlist_state: &mut TableState,
     queue_state: &mut ListState,
     sidebar_state: &mut ListState,
@@ -156,6 +161,7 @@ fn render_frame(
             areas.main,
             app,
             library_state,
+            local_state,
             playlist_state,
             queue_state,
             hitmap,

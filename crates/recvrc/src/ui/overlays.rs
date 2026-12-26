@@ -191,7 +191,7 @@ fn render_help(frame: &mut Frame, area: Rect, hitmap: &mut HitMap) {
         ("Ctrl+Left / Ctrl+Right", "Previous / next track"),
         ("/ or Ctrl+K", "Search"),
         ("Ctrl+R", "Reload library"),
-        ("1 / 2 / Tab", "Library, queue, focus"),
+        ("1 / 2 / 3 / Tab", "Library, queue, local, focus"),
         ("? / q / Ctrl+C", "Help / quit"),
         ("Click / double click", "Select / play"),
         ("Right click", "Open the track menu"),
@@ -336,7 +336,8 @@ fn render_picker(
     if inner.height == 0 {
         return;
     }
-    if app.playlists.is_empty() {
+    let entries = app.picker_entries();
+    if entries.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "No playlists.",
@@ -346,10 +347,15 @@ fn render_picker(
         );
         return;
     }
-    let items = app
-        .playlists
+    let items = entries
         .iter()
-        .map(|playlist| ListItem::new(Line::from(playlist.name.clone())))
+        .map(|(local, playlist)| {
+            ListItem::new(Line::from(if *local {
+                format!("{}  ·  local", playlist.name)
+            } else {
+                playlist.name.clone()
+            }))
+        })
         .collect::<Vec<_>>();
     let list = List::new(items)
         .style(Style::default().bg(BG_RAISED).fg(FG))
@@ -360,11 +366,11 @@ fn render_picker(
                 .add_modifier(Modifier::BOLD),
         );
     let mut state = ratatui::widgets::ListState::default();
-    state.select(Some(picker.selected.min(app.playlists.len() - 1)));
+    state.select(Some(picker.selected.min(entries.len() - 1)));
     frame.render_stateful_widget(list, inner, &mut state);
     let offset = state.offset();
     let visible = usize::from(inner.height);
-    for index in offset..offset.saturating_add(visible).min(app.playlists.len()) {
+    for index in offset..offset.saturating_add(visible).min(entries.len()) {
         let row = inner.y.saturating_add((index - offset) as u16);
         hitmap.push(
             Rect::new(inner.x, row, inner.width, 1),

@@ -24,6 +24,7 @@ import { EventStream, type ConnectionState, type EventSourceLike } from './sse';
 export type View =
   | { kind: 'library' }
   | { kind: 'playlist'; provider: ProviderId; id: string; name?: string }
+  | { kind: 'local-playlist'; id: string; name?: string }
   | { kind: 'queue' }
   | { kind: 'history' };
 
@@ -188,6 +189,8 @@ export class AppStore {
   cacheLoading = $state(false);
   playlists = $state<Playlist[]>([]);
   playlistsProvider = $state<ProviderId>('youtube');
+  localPlaylists = $state<Playlist[]>([]);
+  localPlaylistsLoading = $state(false);
   history = $state<HistoryEntry[] | null>(null);
   historyLoading = $state(false);
   rssFeeds = $state<RssFeed[]>([]);
@@ -205,12 +208,15 @@ export class AppStore {
   searchLoading = $state(false);
   searchMode = $state<SearchMode>('normal');
   searchPlaylistId = $state<string | null>(null);
+  searchLocalPlaylistId = $state<string | null>(null);
   helpOpen = $state(false);
   focus = $state<FocusPane>('main');
   sidebarSelection = $state(0);
   confirmClearQueue = $state(false);
   createPlaylistOpen = $state(false);
   createPlaylistName = $state('');
+  createLocalPlaylistOpen = $state(false);
+  createLocalPlaylistName = $state('');
   renamePlaylistOpen = $state(false);
   renamePlaylistId = $state<string | null>(null);
   renamePlaylistName = $state('');
@@ -283,6 +289,7 @@ export class AppStore {
         void this.refreshStatus();
         void this.loadProviders();
         void this.refreshQueue();
+        void this.loadLocalPlaylists();
       },
       onParseError: () => this.notify('warning', 'Received a malformed event from the daemon.'),
     });
@@ -303,10 +310,13 @@ export class AppStore {
     await Promise.allSettled([
       this.refreshStatus(),
       this.loadPlaylists(),
+      this.loadLocalPlaylists(),
       this.loadCache(),
     ]);
     if (this.view.kind === 'playlist') {
       await this.openPlaylist(this.view.id, this.view.name, this.view.provider);
+    } else if (this.view.kind === 'local-playlist') {
+      await this.openLocalPlaylist(this.view.id, this.view.name);
     } else if (this.view.kind === 'history') {
       await this.openHistory();
     }
@@ -390,6 +400,16 @@ export class AppStore {
     );
   }
 
+  /// True when one track's provider can set its like state.
+  canLikeTrack(track: Track): boolean {
+    if (this.offline) return false;
+    const info = this.providers.find((provider) => provider.id === track.provider);
+    return (
+      info?.capabilities.track_like === true &&
+      info.auth.state === 'ok'
+    );
+  }
+
   get canSearch(): boolean {
     return this.activeProviderInfo?.capabilities.search ?? true;
   }
@@ -404,8 +424,20 @@ export class AppStore {
     );
   }
 
+  get filteredLocalPlaylists(): Playlist[] {
+    const filter = this.filter.trim().toLowerCase();
+    if (!filter) return this.localPlaylists;
+    return this.localPlaylists.filter(
+      (playlist) =>
+        playlist.name.toLowerCase().includes(filter) ||
+        playlist.subtitle.toLowerCase().includes(filter),
+    );
+  }
+
   get viewTracks(): Track[] {
-    if (this.view.kind === 'playlist') return this.playlist?.tracks ?? [];
+    if (this.view.kind === 'playlist' || this.view.kind === 'local-playlist') {
+      return this.playlist?.tracks ?? [];
+    }
     if (this.view.kind === 'queue') return this.queue?.items.map((item) => item.track) ?? [];
     return [];
   }
@@ -414,15 +446,44 @@ export class AppStore {
     return this.viewTracks[this.selection] ?? null;
   }
 
+  private sidebarEntries(): Array<{ kind: 'local' | 'provider'; playlist: Playlist }> {
+    return [
+      ...this.filteredLocalPlaylists.map((playlist) => ({
+        kind: 'local' as const,
+        playlist,
+      })),
+      ...this.filteredPlaylists.map((playlist) => ({
+        kind: 'provider' as const,
+        playlist,
+      })),
+    ];
+  }
+
+  private selectedSidebarEntry():
+    | { kind: 'local' | 'provider'; playlist: Playlist }
+    | null {
+    const entries = this.sidebarEntries();
+    if (entries.length === 0) return null;
+    return entries[Math.max(0, Math.min(this.sidebarSelection, entries.length - 1))];
+  }
+
   /// The playlist the sidebar selection points at, clamped to the
   /// filtered list so it stays valid when the filter changes.
   get sidebarSelectedPlaylist(): Playlist | null {
-    const playlists = this.filteredPlaylists;
-    if (playlists.length === 0) return null;
-    return playlists[Math.max(0, Math.min(this.sidebarSelection, playlists.length - 1))];
+    return this.selectedSidebarEntry()?.playlist ?? null;
   }
 
   get searchTargetName(): string | null {
+    if (this.searchLocalPlaylistId) {
+      return (
+        this.localPlaylists.find(
+          (playlist) => playlist.id === this.searchLocalPlaylistId,
+        )?.name ??
+        (this.playlist?.playlist.id === this.searchLocalPlaylistId
+          ? this.playlist.playlist.name
+          : null)
+      );
+    }
     if (!this.searchPlaylistId) return null;
     return (
       this.playlists.find((playlist) => playlist.id === this.searchPlaylistId)?.name ??
@@ -591,6 +652,8 @@ export class AppStore {
       await this.loadPlaylists();
       if (this.view.kind === 'playlist') {
         await this.openPlaylist(this.view.id, this.view.name, this.view.provider);
+      } else if (this.view.kind === 'local-playlist') {
+        await this.loadLocalPlaylist(this.view.id);
       }
       this.notify(
         'info',
@@ -642,6 +705,194 @@ export class AppStore {
         this.playlistsLoading = false;
       }
     }
+  }
+
+  async loadLocalPlaylists(): Promise<void> {
+    this.localPlaylistsLoading = true;
+    try {
+      this.localPlaylists = await this.api.localPlaylists();
+    } catch (error) {
+      this.report(error);
+    } finally {
+      this.localPlaylistsLoading = false;
+    }
+  }
+
+  openLocalPlaylist(id: string, name?: string): Promise<void> {
+    this.view = { kind: 'local-playlist', id, name };
+    this.selection = 0;
+    this.playlist = null;
+    this.playlistLoading = true;
+    this.syncLocation();
+    return this.loadLocalPlaylist(id);
+  }
+
+  private async loadLocalPlaylist(id: string): Promise<void> {
+    try {
+      this.playlist = await this.api.localPlaylist(id);
+      if (this.view.kind === 'local-playlist' && this.view.id === id) {
+        this.view = { ...this.view, name: this.playlist.playlist.name };
+      }
+    } catch (error) {
+      this.setLoadError(error);
+    } finally {
+      this.playlistLoading = false;
+    }
+  }
+
+  async createLocalPlaylist(name: string): Promise<boolean> {
+    try {
+      const playlist = await this.api.createLocalPlaylist(name);
+      await this.loadLocalPlaylists();
+      this.notify('success', `Created “${playlist.name}”.`);
+      return true;
+    } catch (error) {
+      this.report(error);
+      return false;
+    }
+  }
+
+  async renameLocalPlaylist(id: string, name: string): Promise<boolean> {
+    try {
+      const updated = await this.api.updateLocalPlaylist(id, name);
+      this.localPlaylists = this.localPlaylists.map((playlist) =>
+        playlist.id === id ? { ...playlist, name: updated.name } : playlist,
+      );
+      if (this.playlist?.playlist.id === id) {
+        this.playlist = {
+          ...this.playlist,
+          playlist: { ...this.playlist.playlist, name: updated.name },
+        };
+      }
+      if (this.view.kind === 'local-playlist' && this.view.id === id) {
+        this.view = { ...this.view, name: updated.name };
+      }
+      this.notify('success', `Renamed to “${updated.name}”.`);
+      return true;
+    } catch (error) {
+      this.report(error);
+      return false;
+    }
+  }
+
+  async deleteLocalPlaylist(id: string): Promise<boolean> {
+    try {
+      await this.api.deleteLocalPlaylist(id);
+      this.localPlaylists = this.localPlaylists.filter((playlist) => playlist.id !== id);
+      if (this.view.kind === 'local-playlist' && this.view.id === id) {
+        this.openLibrary();
+      }
+      this.notify('success', 'Playlist deleted.');
+      return true;
+    } catch (error) {
+      this.report(error);
+      return false;
+    }
+  }
+
+  private updateLocalPlaylistDetail(detail: PlaylistDetail): void {
+    const id = detail.playlist.id;
+    this.localPlaylists = this.localPlaylists.map((playlist) =>
+      playlist.id === id
+        ? { ...playlist, item_count: detail.tracks.length, name: detail.playlist.name }
+        : playlist,
+    );
+    if (this.view.kind === 'local-playlist' && this.view.id === id) {
+      this.playlist = detail;
+      this.selection = Math.max(0, Math.min(this.selection, detail.tracks.length - 1));
+    }
+  }
+
+  async addLocalPlaylistTrack(id: string, track: Track): Promise<boolean> {
+    try {
+      const detail = await this.api.addLocalPlaylistTrack(id, track);
+      this.updateLocalPlaylistDetail(detail);
+      this.notify('success', 'Track added to the playlist.');
+      return true;
+    } catch (error) {
+      this.report(error);
+      return false;
+    }
+  }
+
+  async removeLocalPlaylistTrack(id: string, index: number): Promise<boolean> {
+    try {
+      const detail = await this.api.removeLocalPlaylistTrack(id, index);
+      this.updateLocalPlaylistDetail(detail);
+      this.notify('success', 'Track removed from the playlist.');
+      return true;
+    } catch (error) {
+      this.report(error);
+      return false;
+    }
+  }
+
+  async reorderLocalPlaylistTrack(
+    id: string,
+    from: number,
+    to: number,
+  ): Promise<boolean> {
+    try {
+      const detail = await this.api.reorderLocalPlaylistTrack(id, from, to);
+      this.updateLocalPlaylistDetail(detail);
+      this.selection = to;
+      return true;
+    } catch (error) {
+      this.report(error);
+      return false;
+    }
+  }
+
+  async playLocalPlaylist(id: string): Promise<void> {
+    try {
+      this.applyStatus(await this.api.playLocalPlaylist(id));
+      await this.refreshQueue();
+      this.notify('success', 'Playing playlist.');
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
+  async importLocalPlaylist(opml: string): Promise<boolean> {
+    try {
+      const result = await this.api.importLocalPlaylist(opml);
+      await this.loadLocalPlaylists();
+      if (result.skipped.length > 0) {
+        this.notify(
+          'warning',
+          `Imported “${result.playlist.playlist.name}” with ${result.skipped.length} skipped entries.`,
+        );
+      } else {
+        this.notify('success', `Imported “${result.playlist.playlist.name}”.`);
+      }
+      this.view = {
+        kind: 'local-playlist',
+        id: result.playlist.playlist.id,
+        name: result.playlist.playlist.name,
+      };
+      this.selection = 0;
+      this.playlist = result.playlist;
+      this.playlistLoading = false;
+      this.syncLocation();
+      return true;
+    } catch (error) {
+      this.report(error);
+      return false;
+    }
+  }
+
+  localPlaylistOpmlUrl(id: string): string {
+    return this.api.localPlaylistOpmlUrl(id);
+  }
+
+  openCreateLocalPlaylist(): void {
+    this.createLocalPlaylistOpen = true;
+    this.createLocalPlaylistName = '';
+  }
+
+  closeCreateLocalPlaylist(): void {
+    this.createLocalPlaylistOpen = false;
+    this.createLocalPlaylistName = '';
   }
 
   async loadRssFeeds(): Promise<void> {
@@ -800,6 +1051,9 @@ export class AppStore {
   }
 
   async renamePlaylist(id: string, name: string): Promise<boolean> {
+    if (this.view.kind === 'local-playlist' && this.view.id === id) {
+      return this.renameLocalPlaylist(id, name);
+    }
     try {
       const current = this.playlists.find((playlist) => playlist.id === id);
       const updated = await this.api.updatePlaylist(id, { title: name });
@@ -829,6 +1083,9 @@ export class AppStore {
   }
 
   async deletePlaylist(id: string): Promise<boolean> {
+    if (this.view.kind === 'local-playlist' && this.view.id === id) {
+      return this.deleteLocalPlaylist(id);
+    }
     try {
       await this.api.deletePlaylist(id);
       this.playlists = this.playlists.filter((playlist) => playlist.id !== id);
@@ -944,7 +1201,7 @@ export class AppStore {
   }
 
   selectSidebar(index: number): void {
-    const count = this.filteredPlaylists.length;
+    const count = this.filteredLocalPlaylists.length + this.filteredPlaylists.length;
     if (count === 0) {
       this.sidebarSelection = 0;
       return;
@@ -974,7 +1231,9 @@ export class AppStore {
 
   selectLast(): void {
     if (this.focus === 'sidebar') {
-      this.selectSidebar(this.filteredPlaylists.length - 1);
+      this.selectSidebar(
+        this.filteredLocalPlaylists.length + this.filteredPlaylists.length - 1,
+      );
       return;
     }
     this.select(this.selectionCount - 1);
@@ -986,8 +1245,13 @@ export class AppStore {
 
   async playSelected(): Promise<void> {
     if (this.focus === 'sidebar') {
-      const playlist = this.sidebarSelectedPlaylist;
-      if (playlist) await this.openListedPlaylist(playlist);
+      const entry = this.selectedSidebarEntry();
+      if (!entry) return;
+      if (entry.kind === 'local') {
+        await this.openLocalPlaylist(entry.playlist.id, entry.playlist.name);
+      } else {
+        await this.openListedPlaylist(entry.playlist);
+      }
       return;
     }
     if (this.view.kind === 'queue') {
@@ -1004,12 +1268,19 @@ export class AppStore {
   /// no-op (the library cards have no keyboard selection).
   async playSelectedPlaylist(): Promise<void> {
     if (this.focus === 'sidebar') {
-      const playlist = this.sidebarSelectedPlaylist;
-      if (playlist) await this.playListedPlaylist(playlist);
+      const entry = this.selectedSidebarEntry();
+      if (!entry) return;
+      if (entry.kind === 'local') {
+        await this.playLocalPlaylist(entry.playlist.id);
+      } else {
+        await this.playListedPlaylist(entry.playlist);
+      }
       return;
     }
     if (this.view.kind === 'playlist') {
       await this.playPlaylist(this.view.id, this.view.provider);
+    } else if (this.view.kind === 'local-playlist') {
+      await this.playLocalPlaylist(this.view.id);
     }
   }
 
@@ -1388,6 +1659,23 @@ export class AppStore {
   /// the open playlist view, or the sidebar-selected playlist (which
   /// is opened first, since the form lives in the playlist header).
   openRenamePlaylist(): void {
+    if (this.view.kind === 'local-playlist' && this.playlist) {
+      this.renamePlaylistId = this.view.id;
+      this.renamePlaylistName = this.playlist.playlist.name;
+      this.renamePlaylistOpen = true;
+      return;
+    }
+    if (this.focus === 'sidebar') {
+      const entry = this.selectedSidebarEntry();
+      if (entry?.kind === 'local') {
+        void this.openLocalPlaylist(entry.playlist.id, entry.playlist.name).then(() => {
+          this.renamePlaylistId = entry.playlist.id;
+          this.renamePlaylistName = entry.playlist.name;
+          this.renamePlaylistOpen = true;
+        });
+        return;
+      }
+    }
     if (!this.canEditPlaylist) return;
     const target =
       this.view.kind === 'playlist' && this.playlist
@@ -1418,6 +1706,19 @@ export class AppStore {
     this.renamePlaylistName = '';
   }
 
+  get pickerPlaylists(): Array<{ kind: 'local' | 'provider'; playlist: Playlist }> {
+    return [
+      ...this.playlists.map((playlist) => ({
+        kind: 'provider' as const,
+        playlist,
+      })),
+      ...this.localPlaylists.map((playlist) => ({
+        kind: 'local' as const,
+        playlist,
+      })),
+    ];
+  }
+
   /// Open the playlist picker for the selected track, the web
   /// equivalent of the TUI PickPlaylist overlay. No-ops with no
   /// selected track (e.g. the library view) or with no playlists.
@@ -1425,7 +1726,7 @@ export class AppStore {
     if (this.focus === 'sidebar') return;
     const track = this.selectedTrack;
     if (!track) return;
-    if (this.playlists.length === 0) {
+    if (this.pickerPlaylists.length === 0) {
       this.notify('info', 'No playlists yet.');
       return;
     }
@@ -1441,24 +1742,29 @@ export class AppStore {
   }
 
   selectPicker(index: number): void {
-    if (this.playlists.length === 0) {
+    const count = this.pickerPlaylists.length;
+    if (count === 0) {
       this.pickerSelection = 0;
       return;
     }
-    this.pickerSelection = Math.max(0, Math.min(index, this.playlists.length - 1));
+    this.pickerSelection = Math.max(0, Math.min(index, count - 1));
   }
 
   async confirmPicker(): Promise<boolean> {
     const track = this.pickerTrack;
-    const playlist = this.playlists[this.pickerSelection];
-    if (!track || !playlist) return false;
+    const entry = this.pickerPlaylists[this.pickerSelection];
+    if (!track || !entry) return false;
     this.closePlaylistPicker();
-    return this.addPlaylistTracks(playlist.id, track.provider, [track.track_id]);
+    if (entry.kind === 'local') {
+      return this.addLocalPlaylistTrack(entry.playlist.id, track);
+    }
+    return this.addPlaylistTracks(entry.playlist.id, track.provider, [track.track_id]);
   }
 
   openSearch(): void {
     this.searchMode = 'normal';
     this.searchPlaylistId = null;
+    this.searchLocalPlaylistId = null;
     this.searchOpen = true;
   }
 
@@ -1466,6 +1772,18 @@ export class AppStore {
     this.clearSearchTimer();
     this.searchMode = 'add-to-playlist';
     this.searchPlaylistId = playlistId;
+    this.searchLocalPlaylistId = null;
+    this.searchQuery = '';
+    this.searchResults = null;
+    this.searchLoading = false;
+    this.searchOpen = true;
+  }
+
+  openSearchForLocalPlaylist(playlistId: string): void {
+    this.clearSearchTimer();
+    this.searchMode = 'add-to-playlist';
+    this.searchPlaylistId = null;
+    this.searchLocalPlaylistId = playlistId;
     this.searchQuery = '';
     this.searchResults = null;
     this.searchLoading = false;
@@ -1476,9 +1794,14 @@ export class AppStore {
     this.searchOpen = false;
     this.searchMode = 'normal';
     this.searchPlaylistId = null;
+    this.searchLocalPlaylistId = null;
   }
 
   async addSearchSelection(track: Track): Promise<void> {
+    if (this.searchMode === 'add-to-playlist' && this.searchLocalPlaylistId) {
+      await this.addLocalPlaylistTrack(this.searchLocalPlaylistId, track);
+      return;
+    }
     if (this.searchMode === 'add-to-playlist' && this.searchPlaylistId) {
       await this.addPlaylistTracks(this.searchPlaylistId, track.provider, [track.track_id]);
       return;
@@ -1638,6 +1961,10 @@ export class AppStore {
       this.closeCreatePlaylist();
       return;
     }
+    if (this.createLocalPlaylistOpen) {
+      this.closeCreateLocalPlaylist();
+      return;
+    }
     if (this.renamePlaylistOpen) {
       this.closeRenamePlaylist();
       return;
@@ -1691,6 +2018,9 @@ export class AppStore {
           this.status = { ...this.status, offline: event.enabled };
         }
         void this.loadPlaylists();
+        if (this.view.kind === 'local-playlist') {
+          void this.loadLocalPlaylist(this.view.id);
+        }
         break;
       case 'track_ended':
         this.scheduleStatusRefresh();
@@ -1700,6 +2030,10 @@ export class AppStore {
         break;
       case 'library_changed':
         void this.loadPlaylists();
+        void this.loadLocalPlaylists();
+        if (this.view.kind === 'local-playlist') {
+          void this.loadLocalPlaylist(this.view.id);
+        }
         break;
     }
   }
@@ -1919,6 +2253,9 @@ export class AppStore {
       this.view = { kind: 'queue' };
     } else if (hash.startsWith('#/history')) {
       this.view = { kind: 'history' };
+    } else if (hash.startsWith('#/local-playlist/')) {
+      const id = decodeURIComponent(hash.slice('#/local-playlist/'.length));
+      this.view = id ? { kind: 'local-playlist', id } : { kind: 'library' };
     } else if (hash.startsWith('#/playlist/')) {
       const rest = hash.slice('#/playlist/'.length);
       const separator = rest.indexOf('/');
@@ -1958,7 +2295,9 @@ export class AppStore {
           ? '#/queue'
           : this.view.kind === 'history'
             ? '#/history'
-            : playlistHash(this.view.provider, this.view.id);
+            : this.view.kind === 'local-playlist'
+              ? `#/local-playlist/${encodeURIComponent(this.view.id)}`
+              : playlistHash(this.view.provider, this.view.id);
     if (window.location.hash !== hash) {
       window.history.replaceState(null, '', hash);
     }

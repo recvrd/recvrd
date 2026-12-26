@@ -20,6 +20,7 @@ import {
   makeApi,
   makeHistoryEntry,
   makePlaylist,
+  makePlaylistDetail,
   makeProviderInfo,
   makeQueue,
   makeStatus,
@@ -1845,6 +1846,119 @@ describe('AppStore', () => {
     expect(store.pickerOpen).toBe(false);
     expect(api.addPlaylistTracks).toHaveBeenCalledWith('p2', 'youtube', ['v2']);
     store.dispose();
+  });
+
+  it('creates, edits, plays and deletes a local playlist', async () => {
+    const { api, store } = setup();
+    await store.init();
+
+    expect(await store.createLocalPlaylist('Mix')).toBe(true);
+    expect(store.localPlaylists).toHaveLength(1);
+    const id = store.localPlaylists[0].id;
+
+    await store.openLocalPlaylist(id);
+    expect(store.view).toEqual({ kind: 'local-playlist', id, name: 'Mix' });
+    expect(window.location.hash).toBe(`#/local-playlist/${id}`);
+
+    await store.addLocalPlaylistTrack(id, makeTrack('v1'));
+    await store.addLocalPlaylistTrack(id, makeTrack('v2'));
+    expect(store.playlist?.tracks.map((track) => track.track_id)).toEqual(['v1', 'v2']);
+    expect(store.localPlaylists[0].item_count).toBe(2);
+
+    await store.reorderLocalPlaylistTrack(id, 0, 1);
+    expect(store.playlist?.tracks.map((track) => track.track_id)).toEqual(['v2', 'v1']);
+    expect(store.selection).toBe(1);
+
+    await store.removeLocalPlaylistTrack(id, 1);
+    expect(store.playlist?.tracks.map((track) => track.track_id)).toEqual(['v2']);
+
+    await store.playLocalPlaylist(id);
+    expect(api.playLocalPlaylist).toHaveBeenCalledWith(id);
+    expect(store.status?.playback.current?.track_id).toBe('v2');
+
+    await store.renameLocalPlaylist(id, 'Road trip');
+    expect(api.updateLocalPlaylist).toHaveBeenCalledWith(id, 'Road trip');
+    expect(store.localPlaylists[0].name).toBe('Road trip');
+    expect(store.playlist?.playlist.name).toBe('Road trip');
+    expect(store.view).toEqual({ kind: 'local-playlist', id, name: 'Road trip' });
+
+    expect(await store.deleteLocalPlaylist(id)).toBe(true);
+    expect(api.deleteLocalPlaylist).toHaveBeenCalledWith(id);
+    expect(store.localPlaylists).toHaveLength(0);
+    expect(store.view).toEqual({ kind: 'library' });
+    store.dispose();
+  });
+
+  it('imports an OPML playlist and reports skipped entries', async () => {
+    const { api, store } = setup();
+    const imported = makePlaylistDetail(
+      makePlaylist('lp9', { name: 'Imported', subtitle: 'Local playlist' }),
+      [makeTrack('v1')],
+    );
+    api.importLocalPlaylist = vi.fn(async () => ({
+      playlist: imported,
+      imported: 1,
+      skipped: [
+        {
+          title: 'Missing',
+          provider: 'unknown',
+          track_id: 'x',
+          reason: 'unknown provider unknown',
+        },
+      ],
+    }));
+    await store.init();
+
+    expect(await store.importLocalPlaylist('<opml/>')).toBe(true);
+    expect(api.importLocalPlaylist).toHaveBeenCalledWith('<opml/>');
+    expect(api.localPlaylists).toHaveBeenCalledTimes(2);
+    expect(store.view).toEqual({ kind: 'local-playlist', id: 'lp9', name: 'Imported' });
+    expect(store.playlist?.tracks.map((track) => track.track_id)).toEqual(['v1']);
+    expect(store.toasts.at(-1)?.severity).toBe('warning');
+    expect(store.toasts.at(-1)?.message).toContain('1 skipped');
+    store.dispose();
+  });
+
+  it('keeps a local playlist open when the provider changes', async () => {
+    const { api, store } = setup();
+    api.providers = vi.fn(async () => [
+      makeProviderInfo(),
+      makeProviderInfo({ id: 'rss', name: 'RSS', default: false }),
+    ]);
+    await store.createLocalPlaylist('Mix');
+    const id = (await api.localPlaylists())[0].id;
+    await store.openLocalPlaylist(id);
+
+    await store.setProvider('rss');
+    expect(store.activeProvider).toBe('rss');
+    expect(store.view).toEqual({ kind: 'local-playlist', id, name: 'Mix' });
+    store.dispose();
+  });
+
+  it('checks the like capability of each track provider', async () => {
+    const { store } = setup();
+    store.providers = [
+      makeProviderInfo(),
+      makeProviderInfo({
+        id: 'rss',
+        name: 'RSS',
+        default: false,
+        capabilities: {
+          search: true,
+          library: true,
+          playlists: true,
+          playlist_create: false,
+          playlist_edit: false,
+          track_like: false,
+          downloads: true,
+          covers: false,
+        },
+      }),
+    ];
+    expect(store.canLikeTrack(makeTrack('v1'))).toBe(true);
+    expect(store.canLikeTrack(makeTrack('r1', { provider: 'rss' }))).toBe(false);
+    store.status = makeStatus({ offline: true });
+    expect(store.canLikeTrack(makeTrack('v1'))).toBe(false);
   });
 
   it('closes new overlays with Escape, innermost first', async () => {

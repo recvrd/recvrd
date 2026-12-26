@@ -45,7 +45,10 @@ artifacts contain the real app.
 ## Views and state
 
 - **Library** shows the playlist collection, a reload button and a create form.
+- **Local playlists** in the sidebar lists daemon-local playlists with actions
+  to create one and import an OPML file.
 - **Playlist** shows the track table, playlist actions and track edit actions.
+  Local playlists use the same view with provider-neutral actions.
 - **Queue** shows current and upcoming tracks.
 - **Search** is a modal palette.
 - **Now playing** shows the current track, cover art, controls, seek, volume,
@@ -60,14 +63,19 @@ The top bar has a provider selector. It lists every provider from
 `recvrd.provider`, and library and search requests use it. The web UI
 reads the old `ytermusicd.provider` key when the new key is absent.
 
-A playlist belongs to one provider. The playlist view is bound to its
+A provider playlist belongs to one provider. Its view is bound to that
 provider.
 The URL records the provider and ID as `#/playlist/<provider>/<id>`. When
 you open that URL, the web UI selects the provider and loads the playlist.
 A legacy `#/playlist/<id>` URL uses the stored provider. A YouTube playlist
 ID stays on YouTube, even when the URL or a stale list names another
-provider. Changing the provider selector closes an open playlist and shows
-the new provider library.
+provider. Changing the provider selector closes an open provider playlist
+and shows the new provider library.
+
+Daemon-local playlists are provider-neutral. Their URL is
+`#/local-playlist/<id>`, and the view stays open across provider changes.
+Tracks from every provider render in one table, and per-track like actions
+follow the track's own provider capabilities.
 
 The player layout key uses the same `recvrd.*` and `ytermusicd.*` pattern.
 The library header shows the active provider name. Actions a provider does
@@ -140,7 +148,28 @@ from `GET /api/cache`. The scope selector picks `all`, `downloads`, or
 
 The library has a *New playlist* action. Enter a name and click *Create*.
 
-The playlist view has these actions:
+The sidebar's *Local playlists* section has a *New local playlist* button and
+an *Import OPML* button. Creating a local playlist opens an inline name form.
+Import reads a local `.opml` file in the browser and sends its text to
+`POST /api/local-playlists/import`. The toast opens the new playlist and warns
+when entries were skipped.
+
+A local playlist view has these actions:
+
+- *Play all* replaces the queue with the playlist and starts the first
+  playable track.
+- *Add tracks* opens the search palette in add mode for the local playlist.
+- *Rename* opens an inline name field.
+- *Export OPML* downloads the OPML 2.0 file from
+  `GET /api/local-playlists/{id}/opml`.
+- *Delete* needs a second click on *Delete*.
+- Right-click a track to move it or remove it from the local playlist.
+
+Adding a track to a playlist uses one picker that lists both provider
+playlists and local playlists. Choosing a local playlist calls the local
+playlist track route and keeps the track DTO as returned by the provider.
+
+The provider playlist view has these actions:
 
 - *Rename* opens an inline name field.
 - *Delete* needs a second click on *Delete*.

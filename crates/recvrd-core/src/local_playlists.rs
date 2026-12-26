@@ -185,12 +185,29 @@ impl LocalPlaylistStore {
 
     /// Create an empty playlist.
     pub fn create(&self, name: &str) -> Result<LocalPlaylist, LocalPlaylistError> {
+        self.create_with_tracks(name, Vec::new())
+    }
+
+    /// Create a playlist with an initial track list in one save.
+    pub fn create_with_tracks(
+        &self,
+        name: &str,
+        tracks: Vec<Track>,
+    ) -> Result<LocalPlaylist, LocalPlaylistError> {
         let name = validate_name(name)?;
+        for track in &tracks {
+            if !track.key().validate() {
+                return Err(LocalPlaylistError::InvalidTrack {
+                    provider: track.provider,
+                    track_id: track.track_id.clone(),
+                });
+            }
+        }
         self.update(|state| {
             let playlist = LocalPlaylist {
                 id: new_id(&state.playlists),
                 name,
-                tracks: Vec::new(),
+                tracks,
             };
             state.playlists.push(playlist.clone());
             Ok(playlist)
@@ -478,6 +495,34 @@ mod tests {
 
         reloaded.delete(&created.id).unwrap();
         assert!(reloaded.list().is_empty());
+    }
+
+    #[test]
+    fn create_with_tracks_saves_once() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("playlists.json");
+        let store = LocalPlaylistStore::new(path.clone());
+        let tracks = vec![
+            track(ProviderId::Youtube, "abcdefghijk"),
+            track(ProviderId::Podverse, "YvIRJrjZVe"),
+        ];
+
+        let playlist = store
+            .create_with_tracks("Imported", tracks.clone())
+            .unwrap();
+
+        assert_eq!(playlist.tracks, tracks);
+        assert_eq!(
+            LocalPlaylistStore::new(path)
+                .get(&playlist.id)
+                .unwrap()
+                .tracks,
+            tracks
+        );
+        assert!(matches!(
+            store.create_with_tracks("Bad", vec![track(ProviderId::Youtube, "short")]),
+            Err(LocalPlaylistError::InvalidTrack { .. })
+        ));
     }
 
     #[test]

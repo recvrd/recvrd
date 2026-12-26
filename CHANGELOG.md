@@ -4,6 +4,11 @@
 
 ### Added
 
+- Add local playlist support in the web UI, terminal client and MCP proxy:
+  create, rename, delete, open, play, and add, remove or reorder tracks. The
+  web UI and MCP proxy import and export OPML 2.0, redacting URL queries and
+  rejecting DTDs and entities. The terminal client lists, plays and edits
+  local playlists.
 - Add a TIDAL provider. Set `tidal.client_id` and `tidal.client_secret`
   with your own credentials, then log in from the web UI with a device
   code. Search returns tracks, albums and playlists. The library lists

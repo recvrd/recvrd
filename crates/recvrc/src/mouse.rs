@@ -9,6 +9,8 @@ pub enum Nav {
     Library,
     /// The queue view.
     Queue,
+    /// The daemon-local playlist list.
+    LocalPlaylists,
 }
 
 /// A clickable target in the current frame.
@@ -20,6 +22,8 @@ pub enum Hit {
     SidebarPlaylist(usize),
     /// A playlist in the library table.
     LibraryRow(usize),
+    /// A local playlist in the local playlist table.
+    LocalPlaylistRow(usize),
     /// A track in a playlist table.
     TrackRow(usize),
     /// A queue row.
