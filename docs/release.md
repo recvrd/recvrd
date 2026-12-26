@@ -1,6 +1,6 @@
 # Release checklist
 
-The release version is `0.8.2`. The tag is `v0.8.2`.
+The release version is `0.9.0`. The tag is `v0.9.0`.
 
 ## Before the tag
 
@@ -45,51 +45,58 @@ The release version is `0.8.2`. The tag is `v0.8.2`.
    track may replay. Then set `stream_then_download`, play another track and
    let the cache download finish. Restart the daemon and confirm the cached
    track starts from the file (`playback.source_kind` is `file`).
-8. Turn offline mode on. Confirm the library and search show cached content
-   only, uncached rows are dimmed, a cached cover still renders, and download
-   retry/RSS refresh return `offline_unavailable`. The Local files provider
-   must keep its library, playlist, search and playback. Toggle offline off
-   and confirm providers work again without a restart. Restart once more
-   while offline and confirm the daemon makes no network provider calls at
-   startup.
-9. Check that the old `ytermusicd`, `recvc` and `ytmc` names still work, and
-   that `recvrd --version` and `recvrc --version` report `0.8.2`.
-10. Check the MCP proxy:
+8. With a TIDAL account configured, log in from the web UI. Play a track at
+   `LOSSLESS`. Confirm stream playback and no cache file. Turn offline mode on
+   and confirm TIDAL refuses playback.
+9. Add an RSS feed that publishes audio and video formats, such as Linux
+   Unplugged. Confirm the format selector and track menu show both formats.
+   Play the audio format. Play the video format in the video dialog. Let the
+   cache download finish. Play it again offline and seek in the video.
+10. Turn offline mode on. Confirm the library and search show cached content
+    only, uncached rows are dimmed, a cached cover still renders, and download
+    retry/RSS refresh return `offline_unavailable`. The Local files provider
+    must keep its library, playlist, search and playback. Toggle offline off
+    and confirm providers work again without a restart. Restart once more
+    while offline and confirm the daemon makes no network provider calls at
+    startup.
+11. Check that the old `ytermusicd`, `recvc` and `ytmc` names still work, and
+    that `recvrd --version` and `recvrc --version` report `0.9.0`.
+12. Check the MCP proxy:
 
     ```sh
     npx @modelcontextprotocol/inspector recvrd mcp
     ```
 
-11. Check the systemd unit:
+13. Check the systemd unit:
 
     ```sh
     systemctl --user restart recvrd
     systemctl --user status recvrd
     ```
 
-12. Check the Docker image:
+14. Check the Docker image:
 
     ```sh
     docker build --target runtime -t recvrd:release .
     docker run --rm --entrypoint /usr/local/bin/recvrd recvrd:release --version
     ```
 
-13. Confirm `CHANGELOG.md` and all versions name `0.8.2`, then open a pull
+15. Confirm `CHANGELOG.md` and all versions name `0.9.0`, then open a pull
     request for the release commit. Merge it after every CI check passes.
 
 ## Tag and publish
 
 ```sh
-git tag -a v0.8.2 -m "recvrd v0.8.2"
-git push origin v0.8.2
+git tag -a v0.9.0 -m "recvrd v0.9.0"
+git push origin v0.9.0
 ```
 
 Create a GitHub release from the tag. The release workflow builds:
 
-- `recvrd-v0.8.2-x86_64-unknown-linux-gnu.tar.gz`
-- `recvrd-v0.8.2-aarch64-apple-darwin.tar.gz`
-- `recvrd-v0.8.2-x86_64-apple-darwin.tar.gz`
-- `recvrd-v0.8.2-x86_64-pc-windows-msvc.zip`
+- `recvrd-v0.9.0-x86_64-unknown-linux-gnu.tar.gz`
+- `recvrd-v0.9.0-aarch64-apple-darwin.tar.gz`
+- `recvrd-v0.9.0-x86_64-apple-darwin.tar.gz`
+- `recvrd-v0.9.0-x86_64-pc-windows-msvc.zip`
 - a SHA-256 file for each archive
 
 Each archive contains the `recvrd` daemon, the `recvrc` terminal client and the
