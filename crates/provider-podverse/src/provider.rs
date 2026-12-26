@@ -265,6 +265,7 @@ impl TrackDownloader for PodverseProvider {
         let total = response.content_length().or(source.length).unwrap_or(0);
         let mut file = tokio::fs::File::create(output).await?;
         progress(0);
+        let mut last_percent = Some(0u64);
         let mut downloaded: u64 = 0;
         loop {
             match response.chunk().await {
@@ -272,7 +273,11 @@ impl TrackDownloader for PodverseProvider {
                     file.write_all(&chunk).await?;
                     downloaded += chunk.len() as u64;
                     if let Some(percent) = downloaded.saturating_mul(100).checked_div(total) {
-                        progress(percent.min(100) as usize);
+                        let percent = percent.min(100);
+                        if last_percent != Some(percent) {
+                            last_percent = Some(percent);
+                            progress(percent as usize);
+                        }
                     }
                 }
                 Ok(None) => break,

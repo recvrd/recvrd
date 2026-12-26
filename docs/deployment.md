@@ -169,8 +169,9 @@ playerctl -l
 `playerctl` lists `recvrd` while the daemon runs.
 
 `cache_limit_mb` caps the download cache (default 10240 MiB, 0 disables).
-When it is exceeded, the oldest complete downloads are evicted, keeping the
-current queue. `.part` files and active downloads are never removed.
+When it is exceeded, the oldest complete downloads are evicted, keeping only
+the current track. Queued tracks can be evicted and downloaded again later.
+`.part` files and active downloads are never evicted.
 
 ### Troubleshooting
 

@@ -20,10 +20,11 @@ use recvrd_api::{CacheCleanResult, CacheScope, CacheSizes};
 use recvrd_core::Track;
 
 /// The result of one cache eviction pass.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CacheEviction {
     pub freed_bytes: u64,
     pub deleted_files: usize,
+    pub evicted: Vec<TrackKey>,
 }
 
 /// One channel's cached tracks: the playlist id and name plus
@@ -323,7 +324,8 @@ impl CacheService {
     /// is at or below `max_bytes`. A value of 0 disables the limit.
     /// Track keys in `keep` are never evicted. Incomplete downloads
     /// and `.part` files are left alone, so an active download is
-    /// never damaged. Returns the freed bytes and deleted file count.
+    /// never damaged. Returns the freed bytes, deleted file count and
+    /// evicted track keys.
     pub fn enforce_limit(&self, max_bytes: u64, keep: &[TrackKey]) -> CacheEviction {
         if max_bytes == 0 {
             return CacheEviction::default();
@@ -395,14 +397,19 @@ impl CacheService {
         groups.sort_by_key(|(_, group)| group.newest);
 
         let mut eviction = CacheEviction::default();
-        for (_, group) in groups {
+        for (key, group) in groups {
             if total <= max_bytes {
                 break;
             }
+            let mut removed = false;
             for path in group.paths {
                 if fs::remove_file(&path).is_ok() {
                     eviction.deleted_files += 1;
+                    removed = true;
                 }
+            }
+            if removed {
+                eviction.evicted.push(key);
             }
             total = total.saturating_sub(group.bytes);
             eviction.freed_bytes += group.bytes;
@@ -678,6 +685,7 @@ mod tests {
 
         assert_eq!(eviction.deleted_files, 2);
         assert_eq!(eviction.freed_bytes, 12);
+        assert_eq!(eviction.evicted, vec![key("abcdefghijk")]);
         assert!(
             !dir.path()
                 .join("downloads/youtube/abcdefghijk.mp4")

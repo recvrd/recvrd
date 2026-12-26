@@ -72,7 +72,7 @@ impl DownloadService {
     /// Spawn the download workers and forward status updates into playback.
     /// The future must be created inside a Tokio runtime. After each
     /// completed download, enforce the download cache limit while keeping
-    /// the current queue.
+    /// only the current track.
     pub fn spawn<S>(
         &self,
         playback: Arc<AsyncMutex<PlaybackService<S>>>,
@@ -81,6 +81,7 @@ impl DownloadService {
     ) where
         S: AudioSink + Send + 'static,
     {
+        let manager = self.inner.manager;
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let handler: MessageHandler = Arc::new(move |message| match message {
             DownloadManagerMessage::VideoStatusUpdate(key, status) => {
@@ -92,34 +93,47 @@ impl DownloadService {
 
         tokio::spawn(async move {
             while let Some((key, status)) = receiver.recv().await {
-                let mut playback = playback.lock().await;
+                let mut guard = playback.lock().await;
                 if status == common_structs::MusicDownloadStatus::DownloadFailed {
-                    playback.on_download_failed(&key).await;
+                    guard.on_download_failed(&key).await;
                 } else {
-                    playback.set_download_status(&key, status).await;
+                    guard.set_download_status(&key, status).await;
                 }
                 if status == common_structs::MusicDownloadStatus::Downloaded
                     && cache_limit_bytes > 0
                 {
-                    let keep: Vec<common_structs::TrackKey> = playback
-                        .queue_snapshot()
-                        .items
+                    let keep: Vec<common_structs::TrackKey> = guard
+                        .snapshot()
+                        .current
+                        .map(|track| track.key())
                         .into_iter()
-                        .map(|item| item.track.key())
                         .collect();
-                    drop(playback);
+                    drop(guard);
                     let cache = cache.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let eviction = cache.enforce_limit(cache_limit_bytes, &keep);
-                        if eviction.freed_bytes > 0 {
-                            log::info!(
-                                "cache limit evicted {} files ({} bytes)",
-                                eviction.deleted_files,
-                                eviction.freed_bytes
-                            );
-                        }
+                    let eviction = tokio::task::spawn_blocking(move || {
+                        cache.enforce_limit(cache_limit_bytes, &keep)
                     })
-                    .await;
+                    .await
+                    .unwrap_or_default();
+                    if eviction.freed_bytes > 0 {
+                        log::info!(
+                            "cache limit evicted {} files ({} bytes)",
+                            eviction.deleted_files,
+                            eviction.freed_bytes
+                        );
+                    }
+                    if !eviction.evicted.is_empty() {
+                        manager.clear_statuses(&eviction.evicted);
+                        let mut guard = playback.lock().await;
+                        for evicted in &eviction.evicted {
+                            guard
+                                .set_download_status(
+                                    evicted,
+                                    common_structs::MusicDownloadStatus::NotDownloaded,
+                                )
+                                .await;
+                        }
+                    }
                 }
             }
         });

@@ -20,7 +20,7 @@ import type { Track } from '@api/Track';
 import type { TrackDetail } from '@api/TrackDetail';
 import type { TidalLoginStatus } from '@api/TidalLoginStatus';
 import type { TrackStats } from '@api/TrackStats';
-import { ApiError, createApi, describeError, durationSeconds, formatBytes, type RecvrdApi } from './api';
+import { ApiError, createApi, describeError, downloadStatusEqual, durationSeconds, formatBytes, type RecvrdApi } from './api';
 import { EventStream, type ConnectionState, type EventSourceLike } from './sse';
 
 export type View =
@@ -2126,8 +2126,15 @@ export class AppStore {
           this.status = { ...this.status, queue_length: event.queue.items.length };
         }
         break;
-      case 'download':
-        if (this.queue) {
+      case 'download': {
+        const changed =
+          this.queue?.items.some(
+            (item) =>
+              item.track.provider === event.provider &&
+              item.track.track_id === event.track_id &&
+              !downloadStatusEqual(item.download, event.status),
+          ) ?? false;
+        if (changed && this.queue) {
           this.queue = {
             ...this.queue,
             items: this.queue.items.map((item) =>
@@ -2136,9 +2143,10 @@ export class AppStore {
                 : item,
             ),
           };
+          this.scheduleStatusRefresh();
         }
-        this.scheduleStatusRefresh();
         break;
+      }
       case 'offline':
         if (this.status) {
           this.status = { ...this.status, offline: event.enabled };
