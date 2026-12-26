@@ -51,7 +51,8 @@ HTTP status otherwise.
 API has no authentication. YouTube Music search and playback still work with
 an expired session; library reads and playlist edits fail until you refresh
 `headers.txt` and restart the daemon. TIDAL rejects catalog and playback calls
-after its session expires; log in again to restore the provider.
+after its session expires. The daemon clears an invalid TIDAL session and
+marks the provider as expired. Log in to TIDAL again to restore the provider.
 
 When the YouTube client is unavailable, the daemon has no live auth state.
 The headers file state still appears in `GET /api/providers` and in

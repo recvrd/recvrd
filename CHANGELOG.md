@@ -22,7 +22,14 @@
 
 - Start remote streams without blocking the Tokio runtime. Slow network
   setup no longer fails with an audio start timeout.
-- Keep signed stream URLs and per-chunk read logs out of the default log.
+- Keep signed stream URLs, read chunks and TIDAL API bodies out of the
+  default log.
+- Clear an expired TIDAL session and report its expired auth state.
+- Cancel a pending TIDAL login on logout, a new login or offline mode.
+- Restrict the TIDAL session file to its owner on load.
+- Validate TIDAL stream, cover and metadata URLs. Cap manifest, cover body
+  and error text sizes.
+- Add timeouts to TIDAL API requests and remote stream opens.
 
 ## 0.8.2 — 2026-12-12
 

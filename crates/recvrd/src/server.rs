@@ -1340,7 +1340,7 @@ async fn search<S: AudioSink + Send + 'static>(
         .music
         .search(provider, &query.q)
         .await
-        .map_err(|error| ApiFailure::upstream(format!("{provider}: {error}")))?;
+        .map_err(|error| provider_failure(&state, provider, error))?;
     state.cache.annotate_tracks(&mut results.tracks);
     add_external_playlist_links(&state, provider, &mut results.playlists);
     Ok(Json(merge_cached_search_results(results, cached)))
@@ -1411,9 +1411,24 @@ fn merge_cached_search_results(mut results: SearchResults, cached: SearchResults
 }
 
 /// Map a provider error from a track lookup to an API failure.
-fn track_detail_failure(provider: ProviderId, error: impl std::fmt::Display) -> ApiFailure {
+fn track_detail_failure<S: AudioSink + Send + 'static>(
+    state: &AppState<S>,
+    provider: ProviderId,
+    error: impl std::fmt::Display,
+) -> ApiFailure {
     let error = error.to_string();
     let lower = error.to_ascii_lowercase();
+    if provider == ProviderId::Tidal
+        && (lower.contains("session expired") || lower.contains("login is required"))
+    {
+        let auth = provider_auth(state, provider);
+        if auth.state == AuthState::Expired {
+            return ApiFailure::auth_expired(
+                auth.message
+                    .unwrap_or_else(|| format!("{provider}: {error}")),
+            );
+        }
+    }
     if lower.contains("not found")
         || lower.contains("not supported")
         || lower.contains("not synced")
@@ -1451,7 +1466,7 @@ async fn track_detail<S: AudioSink + Send + 'static>(
         .music
         .track_detail(provider, &track_id)
         .await
-        .map_err(|error| track_detail_failure(provider, error))?;
+        .map_err(|error| track_detail_failure(&state, provider, error))?;
     state
         .cache
         .annotate_tracks(std::slice::from_mut(&mut detail.track));
@@ -1486,7 +1501,7 @@ async fn track_stats<S: AudioSink + Send + 'static>(
             .music
             .track_detail(provider, &track_id)
             .await
-            .map_err(|error| track_detail_failure(provider, error))?
+            .map_err(|error| track_detail_failure(&state, provider, error))?
             .track
     };
 
@@ -2579,7 +2594,14 @@ fn playback_failure(error: PlaybackError) -> ApiFailure {
         PlaybackError::NotCached => {
             ApiFailure::offline_unavailable("track is not cached for offline mode")
         }
-        PlaybackError::Sink(message) => ApiFailure::internal(message),
+        PlaybackError::Sink(message) => {
+            let lower = message.to_ascii_lowercase();
+            if lower.contains("session expired") || lower.contains("login is required") {
+                ApiFailure::auth_expired(message)
+            } else {
+                ApiFailure::internal(message)
+            }
+        }
     }
 }
 
@@ -2630,6 +2652,7 @@ mod tests {
         playlist_detail: Option<Result<PlaylistDetail, String>>,
         track_detail: Option<Result<TrackDetail, String>>,
         search: Option<SearchResults>,
+        fail_search: Option<String>,
     }
 
     fn track(id: &str) -> Track {
@@ -2695,6 +2718,9 @@ mod tests {
             _provider: ProviderId,
             _query: &str,
         ) -> Result<SearchResults, String> {
+            if let Some(error) = &self.fail_search {
+                return Err(error.clone());
+            }
             if let Some(results) = &self.search {
                 return Ok(results.clone());
             }
@@ -2709,7 +2735,10 @@ mod tests {
             provider: ProviderId,
             _id: &str,
         ) -> Result<TrackDetail, String> {
-            if provider != ProviderId::Podverse && provider != ProviderId::Local {
+            if provider != ProviderId::Podverse
+                && provider != ProviderId::Local
+                && provider != ProviderId::Tidal
+            {
                 return Err("track detail is not supported".to_string());
             }
             self.track_detail
@@ -3748,6 +3777,64 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn tidal_expired_auth_returns_401_on_search_and_detail() {
+        let dir = tempfile::tempdir().unwrap();
+        let expired = "The TIDAL session expired. Log in again from the web UI.".to_string();
+        let music = Arc::new(MockMusicApi {
+            auth: Some(ApiAuthStatus {
+                state: AuthState::Expired,
+                source: None,
+                message: Some(expired.clone()),
+            }),
+            fail_search: Some(expired.clone()),
+            track_detail: Some(Err(expired)),
+            ..Default::default()
+        });
+        let state = test_state_in_with_providers(
+            dir.path(),
+            music,
+            Arc::new(MockDownloads::default()),
+            vec![ProviderId::Rss, ProviderId::Youtube, ProviderId::Tidal],
+        );
+        let (base, server) = start_server(state).await;
+        let client = reqwest::Client::new();
+
+        let search = client
+            .get(format!("{base}/api/search?provider=tidal&q=test"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(search.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let body: serde_json::Value = search.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "auth_expired");
+
+        let detail = client
+            .get(format!("{base}/api/tracks/tidal/123"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(detail.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let body: serde_json::Value = detail.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "auth_expired");
+        server.abort();
+    }
+
+    #[test]
+    fn playback_auth_errors_return_401() {
+        for message in [
+            "The TIDAL session expired. Log in again from the web UI.",
+            "TIDAL login is required. Log in from the web UI.",
+        ] {
+            let failure = playback_failure(PlaybackError::Sink(message.to_string()));
+            assert_eq!(failure.status, StatusCode::UNAUTHORIZED);
+            assert_eq!(failure.error.code, "auth_expired");
+        }
+        let failure = playback_failure(PlaybackError::Sink("audio device failed".to_string()));
+        assert_eq!(failure.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(failure.error.code, "internal_error");
     }
 
     #[test]

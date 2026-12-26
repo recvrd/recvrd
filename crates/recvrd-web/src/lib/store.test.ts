@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
+import type { TidalLoginStatus } from '@api/TidalLoginStatus';
 import { ApiError } from './api';
 import {
   AppStore,
@@ -732,6 +733,47 @@ describe('AppStore', () => {
     expect(api.rssFeeds).toHaveBeenCalled();
     expect(store.rssFeeds).toHaveLength(1);
     expect(store.rssFeeds[0].title).toBe('Test Tones');
+    store.dispose();
+  });
+
+  it('shows the TIDAL login error after a failed login start', async () => {
+    const { api, store } = setup();
+    api.providers = vi.fn(async () => [
+      makeProviderInfo(),
+      makeProviderInfo({
+        id: 'tidal',
+        name: 'TIDAL',
+        default: false,
+        auth: {
+          state: 'missing',
+          source: null,
+          message: 'TIDAL login is required.',
+        },
+        playback: 'stream',
+        playback_modes: ['stream'],
+      }),
+    ]);
+    let status: TidalLoginStatus = {
+      state: 'logged_out',
+      message: 'TIDAL login is required.',
+    };
+    api.tidalLoginStatus = vi.fn(async () => status);
+    api.startTidalLogin = vi.fn(async () => {
+      throw new ApiError('TIDAL refused the login: bad client', 'upstream_error', 502);
+    });
+    await store.init();
+    await store.setProvider('tidal');
+    expect(store.tidalLogin?.state).toBe('logged_out');
+    status = {
+      state: 'error',
+      message: 'TIDAL refused the login: bad client',
+    };
+    await store.startTidalLogin();
+    expect(store.tidalLogin).toEqual({
+      state: 'error',
+      message: 'TIDAL refused the login: bad client',
+    });
+    expect(api.tidalLoginStatus).toHaveBeenCalledTimes(2);
     store.dispose();
   });
 

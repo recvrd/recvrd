@@ -931,9 +931,9 @@ fn quarantine(path: &Path, cache_dir: &Path) {
 }
 
 fn init_logging() {
-    // The stream downloader logs every read chunk and the signed URL at info.
+    // The stream downloader and tidalrs log signed URLs and API bodies.
     let _ = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,stream_download=warn"),
+        env_logger::Env::default().default_filter_or("info,stream_download=off,tidalrs=error"),
     )
     .try_init();
 }
