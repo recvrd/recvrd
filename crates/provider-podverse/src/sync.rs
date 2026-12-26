@@ -170,7 +170,11 @@ impl RemotePosition {
 
     /// Return the remote position as a duration, if the row has one.
     pub fn position(&self) -> Option<Duration> {
-        self.playback_position.map(Duration::from_secs_f64)
+        let position = self.playback_position?;
+        if !position.is_finite() || position < 0.0 {
+            return None;
+        }
+        Duration::try_from_secs_f64(position).ok()
     }
 
     /// Return the remote write time as Unix seconds, if it parses.
@@ -188,6 +192,9 @@ fn parse_iso8601_unix(value: &str) -> Option<u64> {
     let year: i64 = date_parts.next()?.parse().ok()?;
     let month: i64 = date_parts.next()?.parse().ok()?;
     let day: i64 = date_parts.next()?.parse().ok()?;
+    if date_parts.next().is_some() || !(1..=9999).contains(&year) {
+        return None;
+    }
     let (time, offset_secs) = match time.strip_suffix('Z') {
         Some(time) => (time, 0i64),
         None => {
@@ -197,7 +204,12 @@ fn parse_iso8601_unix(value: &str) -> Option<u64> {
             let (hours, minutes) = rest.split_once(':')?;
             let hours: i64 = hours.parse().ok()?;
             let minutes: i64 = minutes.parse().ok()?;
-            let offset = hours * 3600 + minutes * 60;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let offset = hours
+                .checked_mul(3600)?
+                .checked_add(minutes.checked_mul(60)?)?;
             let offset = if sign == "-" { -offset } else { offset };
             (&time[..time.len() - rest.len() - 1], offset)
         }
@@ -207,11 +219,12 @@ fn parse_iso8601_unix(value: &str) -> Option<u64> {
     let hour: i64 = time_parts.next()?.parse().ok()?;
     let minute: i64 = time_parts.next()?.parse().ok()?;
     let second: i64 = time_parts.next()?.parse().ok()?;
-    if !(1..=12).contains(&month)
+    if time_parts.next().is_some()
+        || !(1..=12).contains(&month)
         || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
     {
         return None;
     }
@@ -222,8 +235,16 @@ fn parse_iso8601_unix(value: &str) -> Option<u64> {
     let mp = (month + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs;
+    let days = era
+        .checked_mul(146_097)?
+        .checked_add(doe)?
+        .checked_sub(719_468)?;
+    let seconds = days
+        .checked_mul(86_400)?
+        .checked_add(hour.checked_mul(3600)?)?
+        .checked_add(minute.checked_mul(60)?)?
+        .checked_add(second)?
+        .checked_sub(offset_secs)?;
     u64::try_from(seconds).ok()
 }
 
@@ -826,5 +847,27 @@ mod tests {
             Some(1795537980)
         );
         assert_eq!(parse_iso8601_unix("not a date"), None);
+        assert_eq!(
+            parse_iso8601_unix("999999999999999999-11-24T16:33:00Z"),
+            None
+        );
+        assert_eq!(
+            parse_iso8601_unix("2026-11-24T16:33:00+999999999999999999:00"),
+            None
+        );
+        assert_eq!(parse_iso8601_unix("2026-11-24T24:00:00Z"), None);
+    }
+
+    #[test]
+    fn remote_position_rejects_invalid_durations() {
+        let row = |position| RemotePosition {
+            playback_position: Some(position),
+            ..Default::default()
+        };
+        assert_eq!(row(-1.0).position(), None);
+        assert_eq!(row(f64::NAN).position(), None);
+        assert_eq!(row(f64::INFINITY).position(), None);
+        assert_eq!(row(1e300).position(), None);
+        assert_eq!(row(1.5).position(), Some(Duration::from_millis(1500)));
     }
 }

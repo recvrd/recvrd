@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use common_structs::{PlaybackMode, ProviderId};
+use common_structs::{PlaybackMode, ProviderId, TrackKey};
 use recvrd_api::{CacheCleanRequest, CacheCleanResult, CacheScope, MusicApi};
 use recvrd_core::{
     AuthStatus, DaemonConfig, Downloader as ConfigDownloader, LocalPlaylistStore, Paths,
@@ -662,7 +662,7 @@ fn run_serve(
             }
         }
 
-        let downloads = DownloadService::new(
+        let downloads = Arc::new(DownloadService::new(
             cache_dir,
             parallel_downloads,
             Arc::new(CompositeDownloader::new(
@@ -671,20 +671,17 @@ fn run_serve(
                 podverse.clone(),
                 tidal.clone(),
             )),
-        );
+        ));
         let cache = Arc::new(CacheService::new(
             paths.cache_dir.join("downloads"),
             covers_dir.clone(),
         ));
         {
-            let keep = playback
-                .lock()
-                .await
-                .snapshot()
-                .current
-                .as_ref()
-                .map(|track| track.key());
-            let eviction = cache.enforce_limit(cache_limit_bytes, keep.as_slice());
+            let keep = {
+                let playback = playback.lock().await;
+                cache_keep_keys(&playback.queue_snapshot())
+            };
+            let eviction = cache.enforce_limit(cache_limit_bytes, &keep);
             if eviction.freed_bytes > 0 {
                 log::info!(
                     "cache limit evicted {} files ({} bytes)",
@@ -723,7 +720,7 @@ fn run_serve(
         if !restored_tracks.is_empty() {
             downloads.queue_playlist(&restored_tracks);
         }
-        let downloads: Arc<dyn DownloadControl> = Arc::new(downloads);
+        let downloads_control: Arc<dyn DownloadControl> = downloads.clone();
         let artwork = Arc::new(ArtworkCache::with_offline(
             covers_dir.clone(),
             cover_cache_bytes,
@@ -754,20 +751,34 @@ fn run_serve(
 
         let tick_playback = playback.clone();
         let tick_state_path = state_path.clone();
+        let tick_downloads = downloads.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(500));
             let mut ticks = 0u32;
+            let mut queued_pending: Option<TrackKey> = None;
             loop {
                 interval.tick().await;
-                let mut service = tick_playback.lock().await;
-                if let Err(error) = service.tick().await {
-                    log::warn!("playback tick failed: {error:?}");
-                }
-                ticks = ticks.wrapping_add(1);
-                if ticks.is_multiple_of(10)
-                    && let Err(error) = service.save_state(&tick_state_path)
+                let pending = {
+                    let mut service = tick_playback.lock().await;
+                    if let Err(error) = service.tick().await {
+                        log::warn!("playback tick failed: {error:?}");
+                    }
+                    ticks = ticks.wrapping_add(1);
+                    if ticks.is_multiple_of(10)
+                        && let Err(error) = service.save_state(&tick_state_path)
+                    {
+                        log::warn!("could not save playback state: {error}");
+                    }
+                    service.pending_download_track()
+                };
+                let pending_key = pending.as_ref().map(|track| track.key());
+                if let Some(track) = pending
+                    && pending_key != queued_pending
                 {
-                    log::warn!("could not save playback state: {error}");
+                    tick_downloads.queue_tracks(std::slice::from_ref(&track));
+                    queued_pending = pending_key;
+                } else if pending_key.is_none() {
+                    queued_pending = None;
                 }
             }
         });
@@ -779,7 +790,7 @@ fn run_serve(
             auth_status,
             music,
             serve_playback,
-            downloads,
+            downloads_control,
             artwork,
             cache,
             commands,
@@ -796,6 +807,12 @@ fn run_serve(
         }
         result
     })
+}
+
+/// The track keys the cache eviction pass must keep: every track in
+/// the current queue.
+fn cache_keep_keys(snapshot: &recvrd_core::QueueSnapshot) -> Vec<TrackKey> {
+    snapshot.items.iter().map(|item| item.track.key()).collect()
 }
 
 /// Move a version 0 cache into the provider-scoped layout, and
@@ -929,6 +946,37 @@ mod tests {
     fn write_file(path: &Path, bytes: &[u8]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn cache_keep_keys_includes_every_queue_track() {
+        let track = |id: &str| recvrd_core::Track {
+            provider: ProviderId::Youtube,
+            track_id: id.to_string(),
+            ..Default::default()
+        };
+        let snapshot = recvrd_core::QueueSnapshot {
+            items: vec![
+                recvrd_core::QueueItem {
+                    track: track("abcdefghijk"),
+                    download: common_structs::MusicDownloadStatus::NotDownloaded,
+                },
+                recvrd_core::QueueItem {
+                    track: track("zyxwvutsrqp"),
+                    download: common_structs::MusicDownloadStatus::NotDownloaded,
+                },
+            ],
+            current: Some(0),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            cache_keep_keys(&snapshot),
+            vec![
+                TrackKey::youtube("abcdefghijk"),
+                TrackKey::youtube("zyxwvutsrqp"),
+            ]
+        );
     }
 
     #[test]

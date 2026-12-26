@@ -1,8 +1,9 @@
 //! Local-files provider.
 //!
 //! The provider scans one music directory for audio files and serves
-//! them as one read-only playlist. The file name is the track title.
-//! Tag metadata and cover art are not read yet.
+//! them as one read-only playlist. It reads embedded tags and cover
+//! art, falls back to the file name for the title, and serves a
+//! sidecar cover image when no embedded image exists.
 
 use async_trait::async_trait;
 use common_structs::{
@@ -45,6 +46,8 @@ const SCAN_TTL: Duration = Duration::from_secs(30);
 const COVER_STEMS: [&str; 4] = ["cover", "folder", "front", "album"];
 /// The sidecar cover extensions.
 const COVER_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+/// Deepest directory level the scan descends into.
+const MAX_SCAN_DEPTH: usize = 32;
 
 /// A provider for one local music directory.
 pub struct LocalProvider {
@@ -84,7 +87,7 @@ impl LocalProvider {
 
     fn scan_uncached(&self) -> Vec<Track> {
         let mut files = Vec::new();
-        collect_files(&self.music_dir, &self.music_dir, &mut files);
+        collect_files(&self.music_dir, &self.music_dir, 0, &mut files);
         files.sort_by(|left, right| left.0.cmp(&right.0));
         files.into_iter().map(|(_, track)| track).collect()
     }
@@ -96,7 +99,10 @@ impl LocalProvider {
     }
 }
 
-fn collect_files(root: &Path, dir: &Path, files: &mut Vec<(PathBuf, Track)>) {
+fn collect_files(root: &Path, dir: &Path, depth: usize, files: &mut Vec<(PathBuf, Track)>) {
+    if depth > MAX_SCAN_DEPTH {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -105,8 +111,17 @@ fn collect_files(root: &Path, dir: &Path, files: &mut Vec<(PathBuf, Track)>) {
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
-        if path.is_dir() {
-            collect_files(root, &path, files);
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            collect_files(root, &path, depth + 1, files);
+            continue;
+        }
+        if !file_type.is_file() {
             continue;
         }
         let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
@@ -559,6 +574,29 @@ mod tests {
             .unwrap();
         assert_eq!(results.tracks.len(), 1);
         assert_eq!(results.tracks[0].title, "Two");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scan_skips_symlinked_files_and_directories() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_song = outside.path().join("Outside.mp3");
+        fs::write(&outside_song, b"audio").unwrap();
+        fs::write(dir.path().join("Real.mp3"), b"audio").unwrap();
+        symlink(&outside_song, dir.path().join("Linked.mp3")).unwrap();
+        symlink(outside.path(), dir.path().join("Linked Dir")).unwrap();
+
+        let provider = LocalProvider::new(dir.path());
+        let titles: Vec<String> = provider
+            .scan()
+            .into_iter()
+            .map(|track| track.title)
+            .collect();
+
+        assert_eq!(titles, vec!["Real".to_string()]);
     }
 
     #[tokio::test]

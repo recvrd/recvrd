@@ -182,9 +182,9 @@ pub fn media_metadata<'a>(
 }
 
 pub fn media_playback(snapshot: &PlaybackSnapshot) -> MediaPlayback {
-    let progress = Some(MediaPosition(Duration::from_secs_f64(
-        snapshot.position_secs.max(0.0),
-    )));
+    let progress = Some(MediaPosition(
+        Duration::try_from_secs_f64(snapshot.position_secs.max(0.0)).unwrap_or(Duration::ZERO),
+    ));
     match snapshot.status {
         PlaybackStatus::Stopped => MediaPlayback::Stopped,
         PlaybackStatus::Playing => MediaPlayback::Playing { progress },
@@ -230,12 +230,17 @@ pub fn map_event(event: MediaControlEvent) -> Option<PlaybackCommand> {
 fn parse_duration(value: &str) -> Option<u64> {
     let parts: Vec<_> = value.split(':').collect();
     let seconds = match parts.as_slice() {
-        [minutes, seconds] => minutes.parse::<u64>().ok()? * 60 + seconds.parse::<u64>().ok()?,
-        [hours, minutes, seconds] => {
-            hours.parse::<u64>().ok()? * 3600
-                + minutes.parse::<u64>().ok()? * 60
-                + seconds.parse::<u64>().ok()?
-        }
+        [minutes, seconds] => minutes
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(60)?
+            .checked_add(seconds.parse().ok()?)?,
+        [hours, minutes, seconds] => hours
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(3600)?
+            .checked_add(minutes.parse::<u64>().ok()?.checked_mul(60)?)?
+            .checked_add(seconds.parse().ok()?)?,
         _ => return None,
     };
     Some(seconds)
@@ -366,5 +371,7 @@ mod tests {
         assert_eq!(parse_duration("3:05"), Some(185));
         assert_eq!(parse_duration("1:02:03"), Some(3723));
         assert_eq!(parse_duration("bad"), None);
+        assert_eq!(parse_duration("18446744073709551615:00"), None);
+        assert_eq!(parse_duration("18446744073709551615:59:59"), None);
     }
 }

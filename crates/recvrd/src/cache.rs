@@ -35,6 +35,20 @@ pub struct CachedPlaylist {
     pub tracks: Vec<Track>,
 }
 
+/// True when a provider stores complete downloads in the cache.
+fn caches_downloads(provider: ProviderId) -> bool {
+    provider != ProviderId::Tidal
+}
+
+/// True when a local track points at a non-empty file.
+fn local_file_exists(track: &recvrd_api::Track) -> bool {
+    let Some(source) = track.source.as_ref() else {
+        return false;
+    };
+    let path = source.url.strip_prefix("file://").unwrap_or(&source.url);
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+}
+
 /// Size reporting and cleaning for the download and cover caches.
 #[derive(Debug, Clone)]
 pub struct CacheService {
@@ -68,6 +82,9 @@ impl CacheService {
     /// sidecar that does not parse, does not match its file, or
     /// has no audio. The result sorts by title, then track ID.
     pub fn cached_tracks(&self, provider: ProviderId) -> Vec<Track> {
+        if !caches_downloads(provider) {
+            return Vec::new();
+        }
         let dir = self.downloads_dir.join(provider.as_str());
         let Ok(entries) = fs::read_dir(&dir) else {
             return Vec::new();
@@ -138,11 +155,17 @@ impl CacheService {
 
     /// The audio file for one track, when it exists.
     pub fn audio_path(&self, provider: ProviderId, track_id: &str) -> Option<PathBuf> {
+        if !caches_downloads(provider) {
+            return None;
+        }
         TrackKey::new(provider, track_id).existing_audio_file(&self.downloads_dir)
     }
 
     /// The metadata sidecar for one track, when it exists.
     pub fn sidecar_path(&self, provider: ProviderId, track_id: &str) -> Option<PathBuf> {
+        if !caches_downloads(provider) {
+            return None;
+        }
         let path = self
             .downloads_dir
             .join(provider.as_str())
@@ -155,7 +178,7 @@ impl CacheService {
     /// playback needs the audio file.
     pub fn is_cached(&self, key: &TrackKey) -> bool {
         // TIDAL audio streams only. It never counts as cached.
-        if key.provider == ProviderId::Tidal {
+        if !caches_downloads(key.provider) {
             return false;
         }
         if !key.validate() {
@@ -177,7 +200,11 @@ impl CacheService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for track in tracks {
-            track.cached = track.provider == ProviderId::Local || self.is_cached(&track.key());
+            track.cached = if track.provider == ProviderId::Local {
+                local_file_exists(track)
+            } else {
+                self.is_cached(&track.key())
+            };
             if track.duration.is_empty()
                 && let Some(duration) = durations.get(&track.key())
             {
@@ -209,6 +236,9 @@ impl CacheService {
             else {
                 continue;
             };
+            if !caches_downloads(provider) {
+                continue;
+            }
             let Ok(entries) = fs::read_dir(provider_entry.path()) else {
                 continue;
             };
@@ -442,13 +472,17 @@ fn collect_files(dir: &Path, visit: &mut dyn FnMut(&Path, u64)) {
 }
 
 /// Remove every empty directory below `dir`, except `dir` itself.
+/// Symlinks are skipped so cleaning never touches outside the cache.
 fn remove_empty_dirs(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
             remove_empty_dirs(&path);
             let _ = fs::remove_dir(&path);
         }
@@ -749,6 +783,60 @@ mod tests {
     }
 
     #[test]
+    fn annotate_tracks_checks_local_files_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("song.mp3");
+        fs::write(&audio, b"audio").unwrap();
+        let cache = service(dir.path());
+        let local_track = |path: Option<PathBuf>| recvrd_api::Track {
+            provider: ProviderId::Local,
+            track_id: ID.to_string(),
+            source: path.map(|path| {
+                Box::new(common_structs::TrackSource {
+                    url: format!("file://{}", path.display()),
+                    mime: None,
+                    length: None,
+                    seekable: true,
+                    kind: common_structs::MediaKind::Audio,
+                })
+            }),
+            ..Default::default()
+        };
+        let mut tracks = vec![
+            local_track(Some(audio)),
+            local_track(Some(dir.path().join("missing.mp3"))),
+            local_track(None),
+        ];
+
+        cache.annotate_tracks(&mut tracks);
+
+        assert!(tracks[0].cached);
+        assert!(!tracks[1].cached);
+        assert!(!tracks[2].cached);
+    }
+
+    #[test]
+    fn tidal_files_never_appear_as_cached_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = cached_track(
+            ProviderId::Tidal,
+            "12345",
+            "Tidal song",
+            "Album",
+            None,
+            None,
+        );
+        seed_download(dir.path(), &track, b"audio");
+        let cache = service(dir.path());
+
+        assert!(cache.cached_tracks(ProviderId::Tidal).is_empty());
+        assert!(cache.audio_path(ProviderId::Tidal, "12345").is_none());
+        assert!(cache.sidecar_path(ProviderId::Tidal, "12345").is_none());
+        assert!(!cache.is_cached(&TrackKey::new(ProviderId::Tidal, "12345")));
+        assert!(cache.backfill_durations().is_empty());
+    }
+
+    #[test]
     fn backfills_a_missing_duration_from_the_audio_file() {
         let dir = tempfile::tempdir().unwrap();
         let track = Track {
@@ -913,6 +1001,23 @@ mod tests {
         assert_eq!(result.downloads_freed_bytes, 0);
         assert!(target.exists());
         assert_eq!(fs::read(&target).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn clean_does_not_remove_directories_through_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let empty = outside.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        fs::create_dir_all(dir.path().join("downloads")).unwrap();
+        symlink(outside.path(), dir.path().join("downloads/link")).unwrap();
+
+        let _ = service(dir.path()).clean(CacheScope::Downloads, None);
+
+        assert!(
+            empty.is_dir(),
+            "clean removed a directory outside the cache"
+        );
     }
 
     fn cached_track(

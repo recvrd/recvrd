@@ -25,7 +25,7 @@ fn to_mcp(error: recvrd_client::DaemonError) -> McpError {
         // An expired session is actionable by the caller: refresh
         // headers.txt and restart the daemon. It is not an upstream
         // failure, so it gets its own code instead of internal_error.
-        "bad_request" | "not_found" | "auth_expired" => {
+        "bad_request" | "not_found" | "auth_expired" | "offline_unavailable" => {
             McpError::invalid_params(message, Some(data))
         }
         _ => McpError::internal_error(message, Some(data)),
@@ -637,7 +637,14 @@ impl McpServer {
                     }
                 }
             }
-            None => queue.items,
+            None => queue
+                .items
+                .into_iter()
+                .filter(|item| {
+                    args.provider
+                        .is_none_or(|provider| item.track.provider == provider)
+                })
+                .collect(),
         };
         Ok(Json(DownloadStatusOutput {
             summary: status.downloads,
@@ -1749,7 +1756,12 @@ mod tests {
 
     #[test]
     fn to_mcp_maps_client_errors_to_invalid_params() {
-        for code in ["bad_request", "not_found", "auth_expired"] {
+        for code in [
+            "bad_request",
+            "not_found",
+            "auth_expired",
+            "offline_unavailable",
+        ] {
             let error = to_mcp(DaemonError {
                 code: code.to_string(),
                 message: "playlist p9 not found".to_string(),
@@ -1758,6 +1770,39 @@ mod tests {
             assert!(error.message.contains("playlist p9 not found"));
             assert_eq!(error.data, Some(json!({ "code": code })));
         }
+    }
+
+    #[tokio::test]
+    async fn download_status_filters_by_provider_without_a_track_id() {
+        let (server, _state, handle) = server().await;
+
+        let Json(all) = server
+            .download_status(Parameters(DownloadStatusArgs {
+                provider: None,
+                track_id: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(all.tracks.len(), 1);
+
+        let Json(matching) = server
+            .download_status(Parameters(DownloadStatusArgs {
+                provider: Some(ProviderId::Youtube),
+                track_id: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(matching.tracks.len(), 1);
+
+        let Json(other) = server
+            .download_status(Parameters(DownloadStatusArgs {
+                provider: Some(ProviderId::Rss),
+                track_id: None,
+            }))
+            .await
+            .unwrap();
+        assert!(other.tracks.is_empty());
+        handle.abort();
     }
 
     #[test]

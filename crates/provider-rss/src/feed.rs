@@ -94,25 +94,26 @@ pub fn normalize_duration(raw: &str) -> String {
         return String::new();
     }
     let parts: Vec<&str> = raw.split(':').collect();
-    let total: u64 = match parts.len() {
-        1 => raw.parse().unwrap_or(0),
-        2 => {
-            let minutes: u64 = parts[0].parse().unwrap_or(0);
-            let seconds: u64 = parts[1].parse().unwrap_or(0);
-            minutes * 60 + seconds
-        }
-        3 => {
-            let hours: u64 = parts[0].parse().unwrap_or(0);
-            let minutes: u64 = parts[1].parse().unwrap_or(0);
-            let seconds: u64 = parts[2].parse().unwrap_or(0);
-            hours * 3600 + minutes * 60 + seconds
-        }
-        _ => return String::new(),
-    };
-    if total == 0 && parts.iter().any(|part| part.parse::<u64>().is_err()) {
-        return String::new();
-    }
-    common_structs::format_duration_secs(total)
+    let total = (|| -> Option<u64> {
+        Some(match parts.as_slice() {
+            [seconds] => seconds.parse().ok()?,
+            [minutes, seconds] => minutes
+                .parse::<u64>()
+                .ok()?
+                .checked_mul(60)?
+                .checked_add(seconds.parse().ok()?)?,
+            [hours, minutes, seconds] => hours
+                .parse::<u64>()
+                .ok()?
+                .checked_mul(3600)?
+                .checked_add(minutes.parse::<u64>().ok()?.checked_mul(60)?)?
+                .checked_add(seconds.parse().ok()?)?,
+            _ => return None,
+        })
+    })();
+    total
+        .map(common_structs::format_duration_secs)
+        .unwrap_or_default()
 }
 
 /// Parse RSS 2.0 or Atom feed bytes into a feed. The parser skips
@@ -423,6 +424,10 @@ mod tests {
         assert_eq!(normalize_duration("0"), "0:00");
         assert_eq!(normalize_duration(""), "");
         assert_eq!(normalize_duration("nope"), "");
+        assert_eq!(normalize_duration("1:abc"), "");
+        assert_eq!(normalize_duration("1:2:3:4"), "");
+        assert_eq!(normalize_duration("18446744073709551615:00"), "");
+        assert_eq!(normalize_duration("18446744073709551615:59:59"), "");
     }
 
     #[test]

@@ -99,13 +99,16 @@ to the upstream `com/ccgauche/ytermusic` headers file with a warning.
 
 ## Downloads
 
-The daemon owns a `DownloadManager` with `parallel_downloads` workers. Playing
-a playlist or track and enqueueing a track records the metadata and adds the
-audio to the download queue. Playback waits for the cache file to appear and
+The daemon owns a `DownloadManager` with `parallel_downloads` workers. In
+`download` mode, playing a playlist or track and enqueueing a track records the
+metadata and adds the audio to the download queue for providers that support
+downloads (YouTube Music, RSS and Podverse). `stream` mode, TIDAL and Local
+files never queue downloads. Playback waits for the cache file to appear and
 starts automatically when the manager emits `Downloaded`; failures skip to the
-next track and surface an error event. `/api/status` reports queued/active/
-completed/retrying/failed counts, and `/api/downloads/retry` re-queues a failed
-track. The web UI and MCP proxy never download directly.
+next track and surface an error event. When playback needs a download for the
+current track, the daemon queues it lazily. `/api/status` reports
+queued/active/completed/retrying/failed counts, and `/api/downloads/retry`
+re-queues a failed track. The web UI and MCP proxy never download directly.
 
 ## Playlist edits
 
@@ -230,8 +233,10 @@ the web UI and MCP proxy.
 - SSE: an initial snapshot followed by playback, queue, download, track-ended,
   error and library events. Event ids are monotonic and a 256-event ring
   supports `Last-Event-ID` replay; stale clients get a fresh snapshot.
-- Errors use one JSON envelope. The API is loopback-only by default and does not
-  enable wildcard CORS.
+- Handler errors use one JSON envelope. Framework-level rejections (unknown
+  routes, unsupported methods and malformed JSON or query strings) keep their
+  standard status codes and may have plain-text or empty bodies. The API is
+  loopback-only by default and does not enable wildcard CORS.
 
 ## Terminal client
 
@@ -249,7 +254,7 @@ needs one client method, and both clients can use it.
 ## Media controls (MPRIS)
 
 On Linux the daemon starts a `souvlaki` MPRIS client on a dedicated thread when
-`player.dbus = true` (the default). Clients see the identity and display name
+`dbus = true` (the default). Clients see the identity and display name
 `recvrd`. `playerctl -l` lists it while the daemon runs.
 
 - Supported: play/pause/toggle, next, previous, stop, seek forward/backward by
@@ -262,8 +267,8 @@ On Linux the daemon starts a `souvlaki` MPRIS client on a dedicated thread when
   instead of panicking: the daemon has no window to raise and does not accept
   arbitrary URIs.
 - If D-Bus is unavailable, startup logs a warning and the daemon continues
-  headless; the HTTP API and playback are unaffected. Set `player.dbus = false`
-  to skip MPRIS entirely.
+  headless; the HTTP API and playback are unaffected. Set `dbus = false` to
+  skip MPRIS entirely.
 - Non-Linux platforms compile a no-op MPRIS stub; no winit window is required.
 
 ## MCP

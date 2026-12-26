@@ -469,7 +469,7 @@ impl<S: AudioSink> PlaybackService<S> {
             .unwrap_or(0);
         let remote_is_newer = match remote_updated_at {
             Some(remote_updated_at) => {
-                remote_updated_at > local_updated_at + REMOTE_TIMESTAMP_TOLERANCE_SECS
+                remote_updated_at > local_updated_at.saturating_add(REMOTE_TIMESTAMP_TOLERANCE_SECS)
             }
             None => {
                 self.positions.get(key).is_none()
@@ -490,7 +490,7 @@ impl<S: AudioSink> PlaybackService<S> {
             .iter()
             .find(|item| item.track.key() == *key)
             .and_then(|item| parse_duration(&item.track.duration))
-            .is_some_and(|duration| position + RESUME_END_MARGIN >= duration);
+            .is_some_and(|duration| position.saturating_add(RESUME_END_MARGIN) >= duration);
         if at_end {
             self.positions.remove(key);
             self.remember_cleared(key);
@@ -684,6 +684,15 @@ impl<S: AudioSink> PlaybackService<S> {
         self.wait_for_downloads = enabled;
     }
 
+    /// The current track when playback is waiting for its download.
+    pub fn pending_download_track(&self) -> Option<Track> {
+        if self.pending_start {
+            self.queue.current_track().cloned()
+        } else {
+            None
+        }
+    }
+
     pub fn events(&self) -> EventBus {
         self.events.clone()
     }
@@ -780,7 +789,7 @@ impl<S: AudioSink> PlaybackService<S> {
     /// resume or seek.
     pub fn current_position(&self) -> Duration {
         match self.started_at {
-            Some(started_at) => self.position + started_at.elapsed(),
+            Some(started_at) => self.position.saturating_add(started_at.elapsed()),
             None => self.position,
         }
     }
@@ -802,7 +811,7 @@ impl<S: AudioSink> PlaybackService<S> {
             .queue
             .current_track()
             .and_then(|track| parse_duration(&track.duration))
-            .is_some_and(|duration| position + RESUME_END_MARGIN >= duration);
+            .is_some_and(|duration| position.saturating_add(RESUME_END_MARGIN) >= duration);
         if at_end { Duration::ZERO } else { position }
     }
 
@@ -1590,16 +1599,15 @@ impl<S: AudioSink> PlaybackService<S> {
         let restart_position = self.restart_pending.take();
         let resume_position = self.take_resume_for(&key);
         let stored_position = self.positions.get(&key);
-        if !seekable {
+        let position = if seekable {
+            restart_position
+                .or(resume_position)
+                .or_else(|| stored_position.map(|position| self.resume_position(position)))
+        } else {
             // A non-seekable stream always starts from zero.
             self.positions.remove(&key);
-            self.restart_at = None;
-            self.restart_delay = STREAM_RESTART_RETRY;
-            return Ok(());
-        }
-        let position = restart_position
-            .or(resume_position)
-            .or_else(|| stored_position.map(|position| self.resume_position(position)));
+            None
+        };
         if let Some(position) = position {
             self.restart_at = None;
             self.restart_delay = STREAM_RESTART_RETRY;
@@ -1607,6 +1615,9 @@ impl<S: AudioSink> PlaybackService<S> {
                 // A failed seek must not fail the start.
                 let _ = self.seek(position);
             }
+        } else if !seekable {
+            self.restart_at = None;
+            self.restart_delay = STREAM_RESTART_RETRY;
         }
         self.begin_play(track, was_restart);
         let (feed_url, enclosure_url) = Self::sync_identity(track);
@@ -1622,6 +1633,7 @@ impl<S: AudioSink> PlaybackService<S> {
         self.status = PlaybackStatus::Stopped;
         self.position = Duration::ZERO;
         self.started_at = None;
+        self.pending_start = false;
         self.source_kind = None;
         self.events.publish(CoreEvent::Error {
             message: message.clone(),
@@ -2876,6 +2888,10 @@ mod tests {
         // download instead of starting.
         assert_eq!(service.snapshot().status, PlaybackStatus::Stopped);
         assert!(service.pending_start);
+        assert_eq!(
+            service.pending_download_track().map(|track| track.track_id),
+            Some("video-0".to_string())
+        );
         assert!(service.sink.plays.is_empty());
         assert_eq!(service.resume_pending, Some(Duration::from_secs(12)));
 
@@ -3083,6 +3099,8 @@ mod tests {
         stream.source.as_mut().unwrap().seekable = false;
         let tracks = vec![tracks(1).remove(0), stream];
         let key = tracks[1].key();
+        let (sync_tx, mut sync_rx) = tokio::sync::mpsc::channel(16);
+        service.set_position_sync(sync_tx);
         let mut state = PersistedState {
             version: STATE_VERSION,
             tracks: tracks.clone(),
@@ -3104,6 +3122,17 @@ mod tests {
         assert!(position < 0.5, "position was {position}");
         assert!(!service.sink.seeks.contains(&Duration::from_secs(12)));
         assert!(!service.positions.contains(&key));
+        assert!(
+            service.current_play.is_some(),
+            "a non-seekable stream must record its play"
+        );
+        let events = drain_sync(&mut sync_rx);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, PositionSyncEvent::Read { key: k, .. } if *k == key)),
+            "a non-seekable stream must emit a Read, got {events:?}"
+        );
     }
 
     #[tokio::test]
@@ -3716,6 +3745,22 @@ mod tests {
         );
         assert!(!adopted);
         assert!(!service.sink.seeks.contains(&Duration::from_secs(60)));
+    }
+
+    #[tokio::test]
+    async fn apply_remote_position_handles_extreme_timestamps_and_positions() {
+        let mut service = service();
+        service.play_playlist(tracks(1)).await.unwrap();
+        let key = TrackKey::youtube("video-0");
+        service
+            .positions
+            .set(&key, Duration::from_secs(30), u64::MAX);
+
+        assert!(!service.apply_remote_position(&key, Duration::from_secs(60), Some(u64::MAX)));
+
+        service.positions.remove(&key);
+        assert!(!service.apply_remote_position(&key, Duration::MAX, Some(now_secs() + 1000)));
+        assert_eq!(service.saved_position(&key), None);
     }
 
     #[tokio::test]

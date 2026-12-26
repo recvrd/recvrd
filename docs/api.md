@@ -20,7 +20,7 @@ daemon does not enable permissive CORS.
 
 ## Errors
 
-Every non-2xx response uses one envelope:
+Daemon request handlers return errors in one envelope:
 
 ```json
 {
@@ -35,23 +35,32 @@ Every non-2xx response uses one envelope:
 | --- | --- | --- |
 | `bad_request` | 400 | Invalid or out-of-range input |
 | `auth_expired` | 401 | The provider session expired |
-| `not_found` | 404 | Unknown playlist or route |
+| `not_found` | 404 | Unknown playlist, feed, track or provider |
 | `offline_unavailable` | 409 | The request needs a provider or uncached track while offline |
 | `upstream_error` | 502 | Upstream provider request failed |
 | `internal_error` | 500 | Local audio/daemon failure |
 
+Framework-level rejections from the HTTP layer keep their standard status
+code and may have an empty or plain-text body instead of the envelope. These
+include unknown `/api` paths (404), unsupported methods (405), malformed query
+strings (400), missing JSON content types (415) and invalid JSON bodies
+(422). Clients should parse the envelope when present and fall back to the
+HTTP status otherwise.
+
 `auth_expired` describes a provider session, not the local API. The local
-API has no authentication. YouTube Music search and playback still work
-with an expired session. TIDAL rejects catalog and playback calls after
-its session expires. The daemon clears an invalid TIDAL session and marks
-the provider as expired. Log in to TIDAL again to restore the provider.
+API has no authentication. YouTube Music search and playback still work with
+an expired session; library reads and playlist edits fail until you refresh
+`headers.txt` and restart the daemon. TIDAL rejects catalog and playback calls
+after its session expires. The daemon clears an invalid TIDAL session and
+marks the provider as expired. Log in to TIDAL again to restore the provider.
 
 When the YouTube client is unavailable, the daemon has no live auth state.
-The headers file state still appears in `GET /api/status` and
-`GET /api/providers`, but a provider error returns 502 `upstream_error`
-rather than guessing that a network failure is an expired session.
-Only the provider's own auth error returns 401 `auth_expired`. RSS has no
-auth state, so RSS failures always return 502.
+The headers file state still appears in `GET /api/providers` and in
+`GET /api/status` when YouTube Music is the default provider, but a provider
+error returns 502 `upstream_error` rather than guessing that a network failure
+is an expired session. Only the provider's own auth error returns 401
+`auth_expired`. RSS and Local files have no auth state, so RSS failures always
+return 502 and Local failures are local errors.
 
 A public playlist still loads and plays without a session. The daemon
 reports an expired session for an empty signed-out response that has
@@ -59,8 +68,10 @@ no playlist or album header, or that shows a page-level sign-in
 prompt. A session that expires during pagination ends the load with
 401 `auth_expired` instead of a cut list.
 
-`GET /api/status` itself returns 200 with an `auth.state` of `ok`, `missing`,
-`invalid` or `expired`, so clients can render an actionable auth message.
+`GET /api/status` returns 200 with an `auth` object for the default provider
+(`state` is `ok`, `missing`, `invalid` or `expired`), so clients can render an
+actionable auth message. `GET /api/providers` carries the auth state of every
+configured provider.
 
 ## Endpoints
 
@@ -143,7 +154,7 @@ curl http://127.0.0.1:8080/api/status
   "uptime_seconds": 42,
   "auth": {
     "state": "ok",
-    "source": "/home/me/.config/recvrd/headers.txt",
+    "source": null,
     "message": null
   },
   "playback": {
@@ -163,10 +174,14 @@ curl http://127.0.0.1:8080/api/status
     "retrying": 0,
     "failed": 0
   },
-  "providers": ["youtube", "rss"],
-  "default_provider": "youtube"
+  "providers": ["rss", "youtube"],
+  "default_provider": "rss"
 }
 ```
+
+The `auth` field describes the default provider. When the audio sink reports
+them, the response also includes optional `audio_sample_rate` and
+`audio_format` fields.
 
 ### Providers
 
@@ -177,26 +192,26 @@ curl http://127.0.0.1:8080/api/providers
 ```json
 [
   {
-    "id": "youtube",
-    "name": "YouTube Music",
+    "id": "rss",
+    "name": "RSS",
     "default": true,
     "capabilities": {
       "search": true,
       "library": true,
       "playlists": true,
-      "playlist_create": true,
-      "playlist_edit": true,
-      "track_like": true,
+      "playlist_create": false,
+      "playlist_edit": false,
+      "track_like": false,
       "downloads": true,
       "covers": true
     },
     "auth": {
       "state": "ok",
-      "source": "/home/me/.config/recvrd/headers.txt",
+      "source": null,
       "message": null
     },
     "playback": "download",
-    "playback_modes": ["download"]
+    "playback_modes": ["download", "stream", "stream_then_download"]
   }
 ]
 ```
@@ -492,7 +507,7 @@ curl 'http://127.0.0.1:8080/api/search?q=civilization'
   "tracks": [
     {
       "provider": "youtube",
-      "track_id": "abc123",
+      "track_id": "abcdefghijk",
       "title": "Song",
       "artist": "Artist",
       "album": "Album",
@@ -517,14 +532,20 @@ track. The queue does not carry the flag.
 curl -o cover.jpg http://127.0.0.1:8080/api/tracks/youtube/abcdefghijk/cover
 ```
 
-The daemon returns a JPEG with `Cache-Control: public, max-age=604800,
-immutable` and an `ETag`. A request with a matching `If-None-Match` header
-returns 304.
+The endpoint supports every provider. The daemon returns the image bytes with
+the content type detected from their magic bytes (`image/png`, `image/jpeg`,
+`image/webp`, `image/gif`, or `application/octet-stream`),
+`Cache-Control: public, max-age=604800, immutable` and an `ETag`. A request
+with a matching `If-None-Match` header returns 304.
 
-The daemon fetches the image from YouTube and stores it in
-`$XDG_CACHE_HOME/recvrd/covers/youtube/<track_id>.jpg`. It tries
-`maxresdefault.jpg` first and falls back to `hqdefault.jpg`. An invalid track
-ID or a failed fetch returns 404 with the normal error envelope.
+The daemon stores the image in
+`$XDG_CACHE_HOME/recvrd/covers/<provider>/<track_id>.jpg` regardless of the
+actual image format. YouTube tries `maxresdefault.jpg` first and falls back to
+`hqdefault.jpg`. RSS and Podverse fetch the image URL from their metadata.
+Local files use the embedded tag cover, then a sidecar cover. TIDAL fetches
+the album cover. An invalid track ID or a failed fetch returns 404 with the
+normal error envelope. While offline, an uncached remote cover returns 409
+`offline_unavailable`; Local covers stay available.
 
 Set `cover_cache_mb` in `config.toml` to limit the cache size. The default is
 100 MiB. A value of 0 disables the limit. This endpoint does not change the
@@ -538,11 +559,11 @@ curl -X PUT http://127.0.0.1:8080/api/tracks/youtube/abcdefghijk/like \
 ```
 
 `PUT /api/tracks/{provider}/{track_id}/like` sets the like state of one
-YouTube Music track. A `liked` value of true adds the track to Liked
-Music. A false value removes it. The call needs a signed-in session.
-The endpoint returns 401 when the session expired. Other providers
-return 400 because they do not support likes. The response is
-`{"ok":true}`.
+YouTube Music or TIDAL track. A `liked` value of true adds a YouTube Music
+track to Liked Music or adds a TIDAL track to favorites. A false value removes
+it. The call needs a provider session. The endpoint returns 401 when the
+session expired. Other providers return 400 because they do not support
+likes, and offline mode returns 409. The response is `{"ok":true}`.
 
 A track object carries a `liked` field when the provider reports the
 state. The field is omitted when the provider has no state. The web UI
@@ -552,7 +573,8 @@ shows a liked marker on those tracks.
 
 ```sh
 curl http://127.0.0.1:8080/api/cache
-curl -X POST http://127.0.0.1:8080/api/cache/clean -d '{"scope": "all"}'
+curl -X POST http://127.0.0.1:8080/api/cache/clean \
+  -H 'content-type: application/json' -d '{"scope": "all"}'
 ```
 
 `GET /api/cache` reports the sizes of the download and cover caches from
@@ -563,8 +585,9 @@ reports the freed bytes and deleted file counts per scope.
 Cleaning downloads stops active downloads first, then deletes the files and
 resets the queue download statuses to not downloaded. Playlists, the queue,
 the playback state, and the settings are kept. The file of the current track
-is kept, and the track is queued again when its file is missing, so a
-download in progress resumes and the current track keeps playing.
+is kept. When that file is missing and the provider uses a download mode
+(not `stream`, TIDAL or Local files), the daemon queues the current track
+again so a download in progress resumes and the current track keeps playing.
 
 The download cache has a size limit from `cache_limit_mb` in `config.toml`
 (default 10240 MiB, 0 disables). When the cache exceeds it, the daemon evicts
@@ -608,7 +631,8 @@ curl 'http://127.0.0.1:8080/api/library/cached/playlists?provider=podverse'
 The daemon reads the metadata sidecars below `downloads/<provider>/` and
 returns the tracks whose audio file exists and is not empty. The endpoint
 makes no provider call, so it works with no network. A track that is still
-downloading, or whose sidecar does not parse, is not listed.
+downloading, or whose sidecar does not parse, is not listed. TIDAL never
+downloads, so its cached list is always empty.
 
 `GET /api/library/cached/playlists` groups the same tracks into playlists
 by channel. A track joins the playlist of its channel ID when it has one,
@@ -621,7 +645,9 @@ other track. The daemon plays the cached file.
 
 ### Playlist edits
 
-Playlist IDs are browse IDs. They start with `VL`:
+Playlist IDs are opaque provider-specific strings. Use the ID returned by the
+library or search. The edit routes accept 1 to 128 ASCII letters, digits, `-`
+or `_`; YouTube browse IDs commonly start with `VL`.
 
 ```sh
 # Create a playlist. The response is 201 with the new Playlist.
@@ -682,8 +708,9 @@ creates one. `PUT /api/local-playlists/{id}` renames it. `DELETE` removes it.
 The create and rename body is `{"name":"Mix"}`.
 
 `GET /api/local-playlists/{id}` returns the playlist and its tracks. The
-daemon recomputes each `cached` flag from disk. `POST .../tracks` adds one
-full track DTO. `POST .../tracks/remove` removes one index. `POST
+daemon recomputes each `cached` flag from disk; a Local files track counts as
+cached only when its source file exists and is not empty. `POST .../tracks`
+adds one full track DTO. `POST .../tracks/remove` removes one index. `POST
 .../tracks/reorder` moves one index. Duplicate tracks are allowed.
 
 Names are trimmed and limited to 150 characters. An unknown playlist returns
@@ -738,16 +765,16 @@ curl -X POST http://127.0.0.1:8080/api/play/playlist \
 # Play one track now
 curl -X POST http://127.0.0.1:8080/api/play/track \
   -H 'content-type: application/json' \
-  -d '{"track":{"provider":"youtube","track_id":"abc123","title":"Song","artist":"Artist","album":"Album","duration":"3:24"}}'
+  -d '{"track":{"provider":"youtube","track_id":"abcdefghijk","title":"Song","artist":"Artist","album":"Album","duration":"3:24"}}'
 
 # Queue management
 curl http://127.0.0.1:8080/api/queue
 curl -X POST http://127.0.0.1:8080/api/queue \
   -H 'content-type: application/json' \
-  -d '{"track":{"provider":"youtube","track_id":"abc123","title":"Song","artist":"Artist","album":"Album","duration":"3:24"}}'
+  -d '{"track":{"provider":"youtube","track_id":"abcdefghijk","title":"Song","artist":"Artist","album":"Album","duration":"3:24"}}'
 curl -X POST http://127.0.0.1:8080/api/queue \
   -H 'content-type: application/json' \
-  -d '{"track":{"provider":"youtube","track_id":"abc123","title":"Song","artist":"Artist","album":"Album","duration":"3:24"},"position":"next"}'
+  -d '{"track":{"provider":"youtube","track_id":"abcdefghijk","title":"Song","artist":"Artist","album":"Album","duration":"3:24"},"position":"next"}'
 curl -X POST http://127.0.0.1:8080/api/queue/play-next \
   -H 'content-type: application/json' -d '{"index":4}'
 curl -X POST http://127.0.0.1:8080/api/queue/reorder \
@@ -772,7 +799,7 @@ curl -X POST http://127.0.0.1:8080/api/repeat \
 
 # Retry a failed download
 curl -X POST http://127.0.0.1:8080/api/downloads/retry \
-  -H 'content-type: application/json' -d '{"provider":"youtube","track_id":"abc123"}'
+  -H 'content-type: application/json' -d '{"provider":"youtube","track_id":"abcdefghijk"}'
 ```
 
 Queue snapshots look like:
@@ -783,7 +810,7 @@ Queue snapshots look like:
     {
       "track": {
         "provider": "youtube",
-        "track_id": "abc123",
+        "track_id": "abcdefghijk",
         "title": "Song",
         "artist": "Artist",
         "album": "Album",
@@ -804,13 +831,18 @@ stopped. Resume starts the current track when the daemon is stopped, at the
 saved position when the daemon restored one. Switching tracks saves the
 position of each track. Starting a track again resumes that position.
 
-Playing a playlist or track, and enqueueing a track, automatically queue the
-audio for download, except while offline mode is on. If the file is not
-cached yet, the track stays selected but playback waits for the `download`
-event with `state: "downloaded"`; it then starts automatically. Failed
-downloads emit an `error` event and expose the `failed` count in
-`/api/status`. `POST /api/downloads/retry` returns `202` for a track the
-daemon has seen, or `404` for an unknown track ID.
+In `download` mode, playing a playlist or track and enqueueing a track queue
+audio for download for providers that support downloads (YouTube Music, RSS
+and Podverse), except while offline mode is on. `stream` mode, TIDAL and Local
+files never queue downloads. If the file is not cached yet, the track stays
+selected but playback waits for the `download` event with
+`state: "downloaded"`; it then starts automatically. The same lazy queueing
+happens in `stream_then_download` mode when the stream cannot be opened and
+playback falls back to the cache, and whenever playback needs a download for
+the current track. A failed download for the current track emits an `error`
+event and moves to the next track; failures are also exposed as the `failed`
+count in `/api/status`. `POST /api/downloads/retry` returns `202` for a track
+the daemon has seen, or `404` for an unknown track ID.
 
 ## SSE: `GET /api/events`
 
@@ -843,7 +875,7 @@ Event kinds (`EventKind` in the bindings):
 | `queue` | Full queue snapshot |
 | `download` | `provider`, `track_id` and download status |
 | `track_ended` | `provider` and `track_id` of the finished track |
-| `error` | Shared `ApiError` envelope |
+| `error` | `ApiError` object (`code` and `message`) |
 | `offline` | `enabled` after the manual switch changes |
 | `library_changed` | Library needs refreshing |
 
@@ -885,19 +917,17 @@ This endpoint streams 64 spectrum bands at about 30 frames per second:
 curl -N http://127.0.0.1:8080/api/visualizer/events
 ```
 
-Each frame uses `event: visualizer` and this JSON body:
+Each frame uses `event: visualizer` and this JSON body, with 64 band values
+from 0 to 255 and a peak value:
 
 ```json
-{"bands":[0,12,40,120],"peak":120}
+{"bands":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,12,120],"peak":120}
 ```
 
 The endpoint needs a PipeWire output. It returns `404` on other platforms and
 before the output starts. The daemon does no spectrum work while no client
-listens.
-
-Keepalive comments are also sent every 15 seconds so proxies and idle
-connections do not time out. `EventSource` does not deliver comments to
-JavaScript, so clients use the `heartbeat` event to detect a live stream.
+listens. The visualizer stream sends only `visualizer` frames; it has no
+separate heartbeat event. Frames stop arriving when the output is unavailable.
 
 ## TypeScript and other clients
 

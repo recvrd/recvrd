@@ -308,9 +308,10 @@ error behavior. Lyrics and HTTP transport are post-v1.
 **The daemon exits with a cookie or `SAPISID` error.** Refresh `headers.txt`.
 See [Authentication](#authentication). The daemon never prompts on stdin.
 
-**The API returns 401 with `auth_expired`.** The YouTube Music session expired.
-Refresh `headers.txt` and restart the daemon. The web UI shows a sign-in
-banner. Search and playback still work.
+**The API returns 401 with `auth_expired`.** A provider session expired. For
+YouTube Music, refresh `headers.txt` and restart the daemon; search and
+playback still work. For TIDAL, log in again from the web UI. The web UI shows
+a sign-in banner for the active provider.
 
 **The API returns 502.** An upstream request failed. Check the network and
 the daemon log. The web UI shows the message in a toast.
