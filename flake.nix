@@ -49,6 +49,7 @@
           doCheck = false;
 
           preBuild = ''
+            export AWS_LC_SYS_USE_SYSTEM=0
             ${
               lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
                 export LIBCLANG_PATH="${pkgs.llvmPackages.libclang.lib}/lib"
@@ -108,6 +109,10 @@
 
           cargoBuildFlags = [ "--package" "recvrc" ];
           doCheck = false;
+
+          preBuild = ''
+            export AWS_LC_SYS_USE_SYSTEM=0
+          '';
 
           meta = {
             description = "Terminal client for the recvrd daemon";
