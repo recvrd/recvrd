@@ -41,10 +41,14 @@ impl Default for PlaybackSettings {
 
 impl PlaybackSettings {
     /// Return the mode for a provider, with the provider default.
+    /// A stored mode the provider does not support falls back to
+    /// the default. TIDAL streams only, so a stored download mode
+    /// never takes effect.
     pub fn mode(&self, provider: ProviderId) -> PlaybackMode {
         self.playback
             .get(&provider)
             .copied()
+            .filter(|mode| PlaybackMode::supported_for(provider).contains(mode))
             .unwrap_or_else(|| PlaybackMode::default_for(provider))
     }
 
@@ -165,6 +169,17 @@ mod tests {
             PlaybackMode::StreamThenDownload
         );
         assert!(!settings.offline());
+    }
+
+    #[test]
+    fn tidal_streams_only() {
+        let mut settings = PlaybackSettings::default();
+        assert_eq!(settings.mode(ProviderId::Tidal), PlaybackMode::Stream);
+        // A stored download mode never takes effect for TIDAL.
+        settings.set_mode(ProviderId::Tidal, PlaybackMode::Download);
+        assert_eq!(settings.mode(ProviderId::Tidal), PlaybackMode::Stream);
+        settings.set_mode(ProviderId::Tidal, PlaybackMode::StreamThenDownload);
+        assert_eq!(settings.mode(ProviderId::Tidal), PlaybackMode::Stream);
     }
 
     #[test]

@@ -38,6 +38,7 @@ individual client.
 | `crates/provider-rss` | Current | RSS provider: feed parser, store, fetcher, downloader |
 | `crates/provider-podverse` | Current | Podverse provider: channel search, item metadata, fetcher, downloader |
 | `crates/provider-local` | Current | Local-files provider: directory scan and read-only playlist |
+| `crates/provider-tidal` | Current | TIDAL provider: device login, search, playlists, favorites, stream resolution |
 | `crates/player` | Current | Audio decoding/playback |
 | `crates/database` | Current | Local download database |
 | `crates/download-manager` | Current | Download queue |
@@ -144,6 +145,34 @@ It also adds `TrackMetadata` with the channel, feed, publication and season
 fields. `GET /api/tracks/podverse/{track_id}` returns the full item
 description. The provider is hidden unless `podverse.base_url` is set.
 Podverse channels are read-only.
+
+## TIDAL provider
+
+`crates/provider-tidal` wraps the `tidalrs` client with the `tidal`
+provider ID. It uses the unofficial TIDAL v1 API. The user supplies the
+client credentials in config. Recvrd ships no default pair. The provider
+is hidden until both values are set. Construction reads the saved session
+file and makes no network call. The first login, catalog or play call
+reaches the network.
+
+Login uses the OAuth device flow. The device login endpoint accepts only
+a limited-input-device client. A TIDAL developer portal app is not a
+limited-input-device client. The daemon polls TIDAL while the user
+approves the code. The refresh token lives in the state directory with
+owner-only permissions. A token refresh rewrites the session file.
+
+Search returns tracks and albums. Albums and TIDAL playlists appear as
+playlist entries. The library lists favorite tracks first, then the user
+playlists. TIDAL playlists are read-only. A like adds or removes a
+favorite track.
+
+A TIDAL track carries no stream source. Stream URLs expire. The playback
+service asks the provider for a fresh source at play time. Queue state
+and local playlists never hold a signed URL. Quality defaults to
+`LOSSLESS` and falls back to a lower tier. TIDAL can choose a lower tier
+without an error. The daemon logs the served tier. Hi-res DASH playback
+is later work. TIDAL audio never enters the download cache. Offline mode
+refuses TIDAL tracks.
 
 ## Playback
 

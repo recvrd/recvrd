@@ -19,7 +19,8 @@
 ## What it is
 
 `recvrd` keeps playback, queue and downloads in a long-running daemon. It
-serves local files, RSS feeds, Podverse channels and YouTube Music. A manual
+serves local files, RSS feeds, Podverse channels, YouTube Music and TIDAL.
+A manual
 offline switch serves cached content without provider calls. Clients are thin:
 
 - **Web UI** — library, search, queue, now playing, cover art, vim-style keys
@@ -183,6 +184,41 @@ base_url = "https://podverse.example.com/api/v2"
 `RECVRD_PODVERSE_URL` and `RECVRD_PODVERSE_TOKEN` override the file values.
 The instance domain is never built into the daemon.
 
+To enable the TIDAL provider, add a `[tidal]` table with your own client
+credentials. The provider is hidden from `/api/providers` until both values
+are set. Recvrd ships no default pair.
+
+```toml
+[tidal]
+client_id = "your-client-id"
+client_secret = "your-client-secret"
+quality = "LOSSLESS"
+```
+
+`RECVRD_TIDAL_CLIENT_ID`, `RECVRD_TIDAL_CLIENT_SECRET` and
+`RECVRD_TIDAL_QUALITY` override the file values. Keep the secret out of a
+shared file. Quality accepts `LOW`, `HIGH` and `LOSSLESS`. The default is
+`LOSSLESS`. TIDAL can serve a lower tier than requested without an error.
+The daemon logs the served tier and plays it. Select TIDAL in the web UI
+and log in with the device code. The session survives a daemon restart.
+Log out from the same banner.
+
+The device login endpoint accepts only a limited-input-device client. A
+TIDAL developer portal app is not a limited-input-device client. Its pair
+fails at login. Use a client pair for a limited-input-device app.
+
+The provider uses the unofficial TIDAL v1 API. The official developer
+platform allows playback only through the official player SDK. It has no
+Linux or headless player. A developer portal pair may read the catalog and
+still fail at playback. TIDAL can change or block the unofficial API at
+any time.
+
+TIDAL playlists are read-only. Search returns tracks, albums and playlists.
+An album plays as a playlist. Likes add and remove favorite tracks. Local
+daemon playlists can hold TIDAL tracks. TIDAL audio streams only. It never
+enters the download cache, and it does not play in offline mode. The daemon
+resolves a fresh stream URL at play time. Hi-res playback is later work.
+
 ## Development
 
 ```sh
@@ -219,6 +255,7 @@ just test
 - `crates/provider-youtube` — YouTube Music provider: API client, cover fetcher and downloads
 - `crates/provider-rss` — RSS provider: feed parser, store, fetcher and downloader
 - `crates/provider-podverse` — Podverse provider: channel search, item metadata, fetcher and downloader
+- `crates/provider-tidal` — TIDAL provider: device login, search, playlists, favorites and stream resolution
 - `crates/player` — audio playback
 - `crates/database` — local download database
 - `crates/download-manager` — download queue
@@ -239,7 +276,8 @@ See [docs/api.md](docs/api.md) for every endpoint, request/response shapes,
 error handling, SSE event types and `Last-Event-ID` replay. Playing a playlist
 or track queues the audio for download by default; playback starts when the
 cached file is ready, and failed downloads can be retried from the API or UI.
-RSS and Podverse tracks can also stream instead. The mode is per provider:
+RSS and Podverse tracks can also stream instead. TIDAL tracks stream only.
+The mode is per provider:
 `download`, `stream` or `stream_then_download`, changed with
 `PUT /api/providers/{provider}/playback`. The choice is saved in
 `$XDG_CONFIG_HOME/recvrd/settings.toml`. The daemon serves the web UI at `/`

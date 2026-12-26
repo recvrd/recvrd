@@ -68,6 +68,9 @@ prompt. A session that expires during pagination ends the load with
 | GET | `/api/status` | Daemon, auth, playback and queue summary |
 | GET | `/api/providers` | Providers with capabilities, auth state and playback mode |
 | PUT | `/api/providers/{provider}/playback` | Set a provider's playback mode (`{mode}`) |
+| GET | `/api/providers/tidal/login` | Report the TIDAL login state |
+| POST | `/api/providers/tidal/login` | Start a TIDAL device login |
+| DELETE | `/api/providers/tidal/login` | Log out of TIDAL |
 | GET | `/api/offline` | Report the manual offline switch |
 | PUT | `/api/offline` | Turn offline mode on or off (`{enabled}`) |
 | GET | `/api/playlists?provider=...` | Library playlists |
@@ -202,7 +205,9 @@ provider, marks the default, lists the actions it supports, reports its auth
 state and its playback mode. Clients hide actions a provider does not support.
 RSS needs no auth, so its auth state is always `ok` with no source. The
 Podverse provider is omitted until `podverse.base_url` or
-`RECVRD_PODVERSE_URL` is set.
+`RECVRD_PODVERSE_URL` is set. The TIDAL provider is omitted until
+`tidal.client_id` and `tidal.client_secret` are set. Its auth state is
+`missing` before login. It never defaults to `ok`.
 
 ### Playback modes
 
@@ -215,6 +220,8 @@ A provider plays in one of three modes:
 
 The defaults are `download` for YouTube and RSS and `stream_then_download` for
 Podverse. YouTube supports only `download`. RSS and Podverse support all three.
+TIDAL supports only `stream`. A `download` or `stream_then_download` request
+for TIDAL returns 400.
 A provider without a remote source falls back to a download in `download` and
 `stream_then_download` modes. In `stream` mode, the track fails with an error.
 
@@ -268,9 +275,9 @@ track.
 
 Library and search requests take an optional `provider` parameter. A missing
 value means the default provider. Providers are ordered Local files, RSS,
-Podverse, then YouTube Music. The default is the first configured provider.
-Local files need a music directory, and Podverse needs a base URL. RSS is
-always available. An unknown name returns 400 with
+Podverse, YouTube Music, then TIDAL. The default is the first configured
+provider. Local files need a music directory. Podverse needs a base URL.
+TIDAL needs user credentials. RSS is always available. An unknown name returns 400 with
 `unknown provider {name}`. Upstream errors name the provider, for example
 `youtube: search failed: ...`.
 
@@ -411,6 +418,58 @@ The deployed API version is unconfirmed. The client uses the paths
 and bodies from the public Podverse API source. The live OpenAPI
 document was not readable from this machine. Verify the paths
 against a release before you trust the sync on a new instance.
+
+### TIDAL
+
+Set `tidal.client_id` and `tidal.client_secret` in `config.toml` to enable
+the provider. The environment names are `RECVRD_TIDAL_CLIENT_ID`,
+`RECVRD_TIDAL_CLIENT_SECRET` and `RECVRD_TIDAL_QUALITY`. Recvrd ships no
+default pair. Quality accepts `LOW`, `HIGH` and `LOSSLESS`. The default is
+`LOSSLESS`. TIDAL can serve a lower tier than requested. The daemon logs
+the served tier and plays the returned manifest.
+
+The device login endpoint accepts only a limited-input-device client. A
+TIDAL developer portal app is not a limited-input-device client. Its pair
+fails at login.
+
+The provider uses the unofficial TIDAL v1 API. The official developer
+platform allows playback only through the official player SDK. A developer
+portal pair may read the catalog and still fail at playback.
+
+Log in with the device flow:
+
+```sh
+curl -X POST http://127.0.0.1:8080/api/providers/tidal/login
+curl http://127.0.0.1:8080/api/providers/tidal/login
+curl -X DELETE http://127.0.0.1:8080/api/providers/tidal/login
+```
+
+The start response carries `state`, `verification_url`, `user_code` and
+`expires_in_secs` while the login is pending. Open the link and enter the
+code. The daemon polls TIDAL and saves the session. Poll the status route
+until the state is `logged_in`. The web UI shows the same link and code.
+Offline mode refuses a login start with 409. An unconfigured provider
+returns 404.
+
+```sh
+curl 'http://127.0.0.1:8080/api/search?provider=tidal&q=lofi'
+curl 'http://127.0.0.1:8080/api/playlists?provider=tidal'
+curl 'http://127.0.0.1:8080/api/playlists/favorites?provider=tidal'
+curl 'http://127.0.0.1:8080/api/playlists/album:12345?provider=tidal'
+curl http://127.0.0.1:8080/api/tracks/tidal/12345
+curl -X PUT http://127.0.0.1:8080/api/tracks/tidal/12345/like \
+  -H 'content-type: application/json' -d '{"liked": true}'
+```
+
+Search returns tracks, albums and playlists. Albums appear as playlist
+entries with an `album:` ID prefix. The library lists favorite tracks
+first, then the user playlists. TIDAL playlists are read-only. A like
+adds or removes a favorite track. Local daemon playlists can hold TIDAL
+tracks.
+
+A TIDAL track carries no `source`. Stream URLs expire. The daemon
+resolves a fresh URL at play time. TIDAL audio streams only. It never
+enters the download cache, and it does not play in offline mode.
 
 ### Library and search
 

@@ -16,6 +16,7 @@ import type { SearchResults } from '@api/SearchResults';
 import type { Status } from '@api/Status';
 import type { Track } from '@api/Track';
 import type { TrackDetail } from '@api/TrackDetail';
+import type { TidalLoginStatus } from '@api/TidalLoginStatus';
 import type { TrackStats } from '@api/TrackStats';
 import { ApiError, createApi, describeError, durationSeconds, formatBytes, type RecvrdApi } from './api';
 import { EventStream, type ConnectionState, type EventSourceLike } from './sse';
@@ -49,6 +50,7 @@ const PROVIDER_NAMES: Record<ProviderId, string> = {
   rss: 'RSS',
   podverse: 'Podverse',
   local: 'Local files',
+  tidal: 'TIDAL',
 };
 
 function isProviderId(value: string): value is ProviderId {
@@ -225,6 +227,7 @@ export class AppStore {
   geekStatsTrack = $state<Track | null>(null);
   visualizerOn = $state(readStored(VISUALIZER_KEY, VISUALIZER_KEY) === 'on');
   offlineHelpOpen = $state(false);
+  tidalLogin = $state<TidalLoginStatus | null>(null);
   trackDetail = $state<TrackDetail | null>(null);
   trackDetailKey = $state<string | null>(null);
   trackDetailLoading = $state(false);
@@ -235,6 +238,7 @@ export class AppStore {
   private readonly liveToasts = new Set<ReturnType<typeof setTimeout>>();
   private toastSeq = 0;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  private tidalPollTimer: ReturnType<typeof setInterval> | null = null;
   private statusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private playbackWatchTimer: ReturnType<typeof setInterval> | null = null;
   private lastPlaybackEventMs: number | null = null;
@@ -289,6 +293,9 @@ export class AppStore {
     // Resolve the stored provider before the location, so a legacy
     // playlist URL without a provider uses the stored choice.
     await this.loadProviders();
+    if (this.activeProvider === 'tidal') {
+      await this.loadTidalLogin();
+    }
     this.parseLocation();
     if (this.view.kind === 'playlist' && this.hasProvider(this.view.provider)) {
       this.activateProvider(this.view.provider);
@@ -306,6 +313,7 @@ export class AppStore {
   }
 
   dispose(): void {
+    this.clearTidalPoll();
     this.events.close();
     this.clearSearchTimer();
     this.clearStatusRefreshTimer();
@@ -468,6 +476,77 @@ export class AppStore {
       this.openLibrary();
     }
     await this.loadPlaylists();
+    if (provider === 'tidal') {
+      await this.loadTidalLogin();
+    }
+  }
+
+  /// Read the TIDAL login state. A pending login starts the
+  /// status poll.
+  async loadTidalLogin(): Promise<void> {
+    try {
+      this.tidalLogin = await this.api.tidalLoginStatus();
+      this.syncTidalPoll();
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
+  /// Start a TIDAL device login. The banner shows the link and
+  /// the code. The store polls until the login ends.
+  async startTidalLogin(): Promise<void> {
+    try {
+      this.tidalLogin = await this.api.startTidalLogin();
+      this.syncTidalPoll();
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
+  /// Log out of TIDAL and reload the provider state.
+  async logoutTidal(): Promise<void> {
+    try {
+      this.tidalLogin = await this.api.tidalLogout();
+      this.clearTidalPoll();
+      await this.loadProviders();
+      await this.loadPlaylists();
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
+  private syncTidalPoll(): void {
+    if (this.tidalLogin?.state !== 'pending') {
+      this.clearTidalPoll();
+      return;
+    }
+    if (this.tidalPollTimer !== null) return;
+    const setIntervalFn = this.options.setIntervalFn ?? setInterval;
+    this.tidalPollTimer = setIntervalFn(() => {
+      void this.pollTidalLogin();
+    }, 2000);
+  }
+
+  private async pollTidalLogin(): Promise<void> {
+    try {
+      this.tidalLogin = await this.api.tidalLoginStatus();
+    } catch {
+      return;
+    }
+    if (this.tidalLogin.state === 'pending') return;
+    this.clearTidalPoll();
+    await this.loadProviders();
+    if (this.tidalLogin.state === 'logged_in') {
+      this.notify('success', 'TIDAL login complete.');
+      await this.loadPlaylists();
+    }
+  }
+
+  private clearTidalPoll(): void {
+    if (this.tidalPollTimer === null) return;
+    const clearIntervalFn = this.options.clearIntervalFn ?? clearInterval;
+    clearIntervalFn(this.tidalPollTimer);
+    this.tidalPollTimer = null;
   }
 
   private activateProvider(provider: ProviderId): void {

@@ -214,6 +214,13 @@ impl Paths {
         self.data_dir.join("rss-feeds.json")
     }
 
+    /// The TIDAL session file. It holds the refresh token, so the
+    /// provider writes it with owner-only permissions. It lives in
+    /// the state directory.
+    pub fn tidal_session_file(&self) -> PathBuf {
+        self.state_dir.join("tidal-session.json")
+    }
+
     pub fn log_file(&self) -> PathBuf {
         self.state_dir.join("recvrd.log")
     }

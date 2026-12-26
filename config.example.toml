@@ -58,6 +58,26 @@ cache_limit_mb = 10240
 #   RECVRD_PODVERSE_URL
 #   RECVRD_PODVERSE_TOKEN
 
+# TIDAL provider. The provider is hidden until you set both
+# credential values and log in. Recvrd ships no default pair. You
+# supply your own client ID and secret. The device login accepts
+# only a limited-input-device client. A TIDAL developer portal app
+# is not a limited-input-device client. Keep the secret out of a
+# shared file. A developer portal pair may read the catalog and
+# still fail at playback. Quality accepts "LOW", "HIGH", and
+# "LOSSLESS". The default is "LOSSLESS". TIDAL can serve a lower
+# tier than requested. TIDAL audio streams only. It never enters the
+# download cache, and it does not play in offline mode.
+# [tidal]
+# client_id = "your-client-id"
+# client_secret = "your-client-secret"
+# quality = "LOSSLESS"
+
+# Environment overrides:
+#   RECVRD_TIDAL_CLIENT_ID
+#   RECVRD_TIDAL_CLIENT_SECRET
+#   RECVRD_TIDAL_QUALITY
+
 # Last.fm scrobbling. Off by default. Register an API account at
 # https://www.last.fm/api/account/create to get an API key and secret.
 # Then complete the desktop auth flow to get a session key. Keep the
@@ -90,3 +110,4 @@ cache_limit_mb = 10240
 #   youtube = "download"
 #   rss     = "download"
 #   podverse = "stream_then_download"
+#   tidal    = "stream" (the only mode TIDAL supports)

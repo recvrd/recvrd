@@ -22,6 +22,7 @@ import type { SearchResults } from '@api/SearchResults';
 import type { Status } from '@api/Status';
 import type { Track } from '@api/Track';
 import type { TrackDetail } from '@api/TrackDetail';
+import type { TidalLoginStatus } from '@api/TidalLoginStatus';
 import type { TrackStats } from '@api/TrackStats';
 import type { UpdatePlaylistRequest } from '@api/UpdatePlaylistRequest';
 
@@ -80,6 +81,9 @@ export interface RecvrdApi {
   removeRssFeed(id: string): Promise<OkResponse>;
   refreshRssFeed(id: string): Promise<RssFeed>;
   refreshRssFeeds(): Promise<RssFeed[]>;
+  tidalLoginStatus(): Promise<TidalLoginStatus>;
+  startTidalLogin(): Promise<TidalLoginStatus>;
+  tidalLogout(): Promise<TidalLoginStatus>;
 }
 
 export function describeError(error: unknown, providerName?: string): string {
@@ -222,6 +226,9 @@ export function createApi(baseUrl = ''): RecvrdApi {
     refreshRssFeed: (id) =>
       post<RssFeed>(`/api/rss/feeds/${encodeURIComponent(id)}/refresh`, {}),
     refreshRssFeeds: () => post<RssFeed[]>('/api/rss/feeds/refresh', {}),
+    tidalLoginStatus: () => request<TidalLoginStatus>('/api/providers/tidal/login'),
+    startTidalLogin: () => post<TidalLoginStatus>('/api/providers/tidal/login'),
+    tidalLogout: () => remove<TidalLoginStatus>('/api/providers/tidal/login'),
     queue: () => request<Queue>('/api/queue'),
     history: () => request<HistoryEntry[]>('/api/history'),
     playPlaylist: (playlistId, provider: ProviderId = 'youtube') =>

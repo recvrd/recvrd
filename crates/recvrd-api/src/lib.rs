@@ -41,6 +41,8 @@ impl ProviderCapabilities {
     /// playlists, downloads and covers, but not playlist edits:
     /// feeds are read-only. Podverse supports channel search,
     /// playlists, downloads and covers, but no library or edits.
+    /// TIDAL supports search, library, playlists, likes and covers.
+    /// TIDAL playlists are read-only, and TIDAL audio never downloads.
     /// A provider that lacks an action must set its flag to false,
     /// so clients can hide the action.
     pub fn for_provider(provider: ProviderId) -> Self {
@@ -82,6 +84,16 @@ impl ProviderCapabilities {
                 playlist_create: false,
                 playlist_edit: false,
                 track_like: false,
+                downloads: false,
+                covers: true,
+            },
+            ProviderId::Tidal => Self {
+                search: true,
+                library: true,
+                playlists: true,
+                playlist_create: false,
+                playlist_edit: false,
+                track_like: true,
                 downloads: false,
                 covers: true,
             },
@@ -580,6 +592,49 @@ pub enum AuthState {
 pub struct AuthStatus {
     pub state: AuthState,
     pub source: Option<String>,
+    pub message: Option<String>,
+}
+
+/// The state of a TIDAL device login.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum TidalLoginState {
+    /// No user session exists. The user must log in.
+    #[default]
+    LoggedOut,
+    /// A device code waits for the user. The status carries the
+    /// verification link and the user code.
+    Pending,
+    /// A user session exists.
+    LoggedIn,
+    /// The last login attempt failed. The status carries the reason.
+    Error,
+}
+
+/// The TIDAL login state for clients. The daemon polls TIDAL while
+/// a login is pending. Clients poll this status and show the link
+/// and code to the user.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[ts(export)]
+pub struct TidalLoginStatus {
+    pub state: TidalLoginState,
+    /// The page where the user approves the login. Present only
+    /// while a login is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_url: Option<String>,
+    /// The code the user enters on the verification page. Present
+    /// only while a login is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<String>,
+    /// Seconds until the pending code expires.
+    #[ts(type = "number | null")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_secs: Option<u64>,
+    /// The reason for the current state, when one applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 

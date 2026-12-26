@@ -2,11 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- Add a TIDAL provider. Set `tidal.client_id` and `tidal.client_secret`
+  with your own credentials, then log in from the web UI with a device
+  code. Search returns tracks, albums and playlists. The library lists
+  favorite tracks and user playlists. Playlists are read-only. Likes use
+  favorite tracks. Quality defaults to `LOSSLESS`. TIDAL audio streams
+  only. It never enters the download cache, and it does not play in
+  offline mode. The provider uses the unofficial TIDAL v1 API.
+
 ### Changed
 
 - Rename the terminal client from `recvc` to `recvrc`. The `recvc` and `ytmc`
   binaries and the `RECVC_*` and `YTMC_*` variables remain aliases for one
   release.
+
+### Fixed
+
+- Start remote streams without blocking the Tokio runtime. Slow network
+  setup no longer fails with an audio start timeout.
+- Keep signed stream URLs and per-chunk read logs out of the default log.
 
 ## 0.8.2 — 2026-12-12
 
