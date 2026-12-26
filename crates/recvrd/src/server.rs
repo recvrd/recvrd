@@ -462,21 +462,24 @@ fn cached_playlist_detail<S: AudioSink + Send + 'static>(
         .into_iter()
         .find(|group| group.id == id || (provider == ProviderId::Rss && group.name == id))?;
     let mut playlist = cached_playlist_dto(&group);
-    add_external_playlist_link(state, provider, &mut playlist);
+    let feeds = rss_link_feeds(state, provider);
+    apply_external_playlist_link(&feeds, &mut playlist);
     Some(PlaylistDetail {
         playlist,
         tracks: cached_tracks_dto(&group.tracks),
     })
 }
 
-/// Add a link to the RSS copy of one matching playlist.
-fn add_external_playlist_link<S: AudioSink + Send + 'static>(
+/// Take one RSS feed snapshot for link enrichment. RSS playlists have
+/// no external RSS link, so they need no snapshot.
+fn rss_link_feeds<S: AudioSink + Send + 'static>(
     state: &AppState<S>,
     provider: ProviderId,
-    playlist: &mut Playlist,
-) {
-    if provider != ProviderId::Rss {
-        apply_external_playlist_link(&state.rss.feeds(), playlist);
+) -> Vec<RssFeed> {
+    if provider == ProviderId::Rss {
+        Vec::new()
+    } else {
+        state.rss.feeds()
     }
 }
 
@@ -486,10 +489,7 @@ fn add_external_playlist_links<S: AudioSink + Send + 'static>(
     provider: ProviderId,
     playlists: &mut [Playlist],
 ) {
-    if provider == ProviderId::Rss {
-        return;
-    }
-    let feeds = state.rss.feeds();
+    let feeds = rss_link_feeds(state, provider);
     for playlist in playlists {
         apply_external_playlist_link(&feeds, playlist);
     }
@@ -2177,13 +2177,14 @@ async fn cached_playlists<S: AudioSink + Send + 'static>(
     Query(query): Query<ProviderQuery>,
 ) -> Result<Json<Vec<PlaylistDetail>>, ApiFailure> {
     let provider = parse_provider(query.provider, &state.providers)?;
+    let feeds = rss_link_feeds(&state, provider);
     let playlists: Vec<PlaylistDetail> = state
         .cache
         .cached_playlists(provider)
         .iter()
         .map(|group| {
             let mut playlist = cached_playlist_dto(group);
-            add_external_playlist_link(&state, provider, &mut playlist);
+            apply_external_playlist_link(&feeds, &mut playlist);
             PlaylistDetail {
                 playlist,
                 tracks: cached_tracks_dto(&group.tracks),
@@ -4411,6 +4412,69 @@ mod tests {
         assert_eq!(playlists[0].tracks[0].title, "Alpha song");
         assert_eq!(playlists[1].playlist.id, "43");
         assert_eq!(playlists[1].playlist.item_count, Some(1));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cached_playlist_list_links_each_group_to_its_rss_feed() {
+        let dir = tempfile::tempdir().unwrap();
+        let feed_url = "https://example.com/feed.xml";
+        for (id, channel_id, channel_title) in [
+            ("2001", "channel-a", "Channel A"),
+            ("2002", "channel-b", "Channel B"),
+        ] {
+            let track = CoreTrack {
+                provider: ProviderId::Podverse,
+                track_id: id.to_string(),
+                title: format!("Track {id}"),
+                author: "Artist".to_string(),
+                album: channel_title.to_string(),
+                duration: "3:00".to_string(),
+                source: None,
+                metadata: Some(Box::new(common_structs::TrackMetadata {
+                    channel_id: Some(channel_id.to_string()),
+                    channel_title: Some(channel_title.to_string()),
+                    feed_url: Some(feed_url.to_string()),
+                    ..Default::default()
+                })),
+                liked: None,
+            };
+            write_cache_file(
+                &dir.path().join(format!("downloads/podverse/{id}.mp3")),
+                b"audio-data",
+            );
+            write_cache_file(
+                &dir.path().join(format!("downloads/podverse/{id}.json")),
+                serde_json::to_string(&track).unwrap().as_bytes(),
+            );
+        }
+        let mut state = test_state_in_with_providers(
+            dir.path(),
+            failing_music(),
+            Arc::new(MockDownloads::default()),
+            vec![ProviderId::Rss, ProviderId::Podverse],
+        );
+        state.rss = rss_with_feed(dir.path(), feed_url, "Test Feed");
+        let (base, server) = start_server(state).await;
+
+        let playlists: Vec<PlaylistDetail> = reqwest::Client::new()
+            .get(format!(
+                "{base}/api/library/cached/playlists?provider=podverse"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        assert_eq!(playlists.len(), 2);
+        for playlist in &playlists {
+            let link = &playlist.playlist.links.as_ref().unwrap()[0];
+            assert_eq!(link.provider, ProviderId::Rss);
+            assert_eq!(link.id, provider_rss::feed_id(feed_url));
+            assert_eq!(link.name, "Test Feed");
+        }
         server.abort();
     }
 
