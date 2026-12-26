@@ -327,8 +327,12 @@ impl Queue {
         }
         let removed = self.items.remove(index);
         let removed_key = removed.track.key();
-        if let Some(original) = &mut self.original {
-            original.retain(|item| item.track.key() != removed_key);
+        if let Some(original) = &mut self.original
+            && let Some(position) = original
+                .iter()
+                .position(|item| item.track.key() == removed_key)
+        {
+            original.remove(position);
         }
         self.current = match self.current {
             None => None,
@@ -659,6 +663,38 @@ mod tests {
         assert_eq!(queue.current_index(), Some(0));
         queue.remove(0);
         assert_eq!(queue.current_index(), None);
+    }
+
+    #[test]
+    fn removing_one_duplicate_keeps_the_original_order_in_sync() {
+        let mut queue = Queue::new();
+        let items = tracks(2);
+        queue.replace(vec![items[0].clone(), items[1].clone(), items[0].clone()]);
+        queue.set_shuffle_with_seed(true, 42);
+        let index = queue
+            .items()
+            .iter()
+            .position(|item| item.track.track_id == "video-0")
+            .unwrap();
+
+        queue.remove(index);
+
+        let original = queue.original.as_ref().unwrap();
+        assert_eq!(original.len(), queue.items().len());
+        assert_eq!(
+            original
+                .iter()
+                .filter(|item| item.track.track_id == "video-0")
+                .count(),
+            1
+        );
+        assert_eq!(
+            original
+                .iter()
+                .filter(|item| item.track.track_id == "video-1")
+                .count(),
+            1
+        );
     }
 
     #[test]

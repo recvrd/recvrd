@@ -23,6 +23,8 @@ use crate::{
     store::{RssStore, StoredEpisode, StoredFeed},
 };
 
+/// Largest feed body the provider accepts.
+const MAX_FEED_BYTES: usize = 10 * 1024 * 1024;
 /// Largest cover image the fetcher accepts.
 const MAX_COVER_BYTES: usize = 5 * 1024 * 1024;
 /// Smallest cover image the fetcher accepts.
@@ -238,8 +240,7 @@ impl RssProvider {
             .get(LAST_MODIFIED)
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
-        let bytes = response
-            .bytes()
+        let bytes = read_body_limited(response, MAX_FEED_BYTES)
             .await
             .map_err(|error| format!("could not read feed {url}: {error}"))?;
         let feed = parse_feed(&bytes)?;
@@ -263,6 +264,28 @@ impl RssProvider {
             .find(|feed| feed.url == episode.feed_url)
             .and_then(|feed| feed_image(&state, &feed.url))
     }
+}
+
+/// Read a response body without allocating more than `max_bytes`.
+async fn read_body_limited(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(format!("response is larger than {max_bytes} bytes"));
+    }
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("response is larger than {max_bytes} bytes"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// Check that a feed URL is an HTTP(S) URL with a host.
@@ -620,13 +643,10 @@ impl CoverFetcher for RssProvider {
         if !image {
             return None;
         }
-        let Ok(bytes) = response.bytes().await else {
+        let Ok(bytes) = read_body_limited(response, MAX_COVER_BYTES).await else {
             return None;
         };
-        if bytes.len() < MIN_COVER_BYTES || bytes.len() > MAX_COVER_BYTES {
-            return None;
-        }
-        Some(bytes.to_vec())
+        (bytes.len() >= MIN_COVER_BYTES).then_some(bytes)
     }
 }
 
@@ -924,6 +944,43 @@ mod tests {
         assert!(!provider.remove_feed(&feed.id));
         assert!(provider.feeds().is_empty());
         assert!(provider.playlist(ProviderId::Rss, &feed.id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn add_feed_rejects_a_body_over_the_limit() {
+        let server = FixtureServer::start(|_, _| {
+            (
+                200,
+                vec![("Content-Type".to_string(), "application/xml".to_string())],
+                vec![b'x'; MAX_FEED_BYTES + 1],
+            )
+        })
+        .await;
+        let (provider, _dir) = provider();
+        let error = provider
+            .add_feed(&format!("{}/feed.xml", server.url))
+            .await
+            .unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn cover_fetch_rejects_a_body_over_the_limit() {
+        let server = FixtureServer::start(|_, _| {
+            (
+                200,
+                vec![("Content-Type".to_string(), "image/jpeg".to_string())],
+                vec![b'x'; MAX_COVER_BYTES + 1],
+            )
+        })
+        .await;
+        let (provider, _dir) = provider();
+        let mut episode = stored_episode();
+        episode.cover_url = Some(format!("{}/cover.jpg", server.url));
+        let key = TrackKey::rss(episode.track_id.clone());
+        provider.state.write().unwrap().episodes.push(episode);
+
+        assert_eq!(CoverFetcher::fetch(&provider, &key).await, None);
     }
 
     #[tokio::test]

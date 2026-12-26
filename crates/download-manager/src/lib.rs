@@ -235,7 +235,15 @@ impl DownloadManager {
 
     pub fn add_to_download_list(&self, to_add: impl IntoIterator<Item = Track>) {
         let mut list = self.download_list.lock().unwrap();
-        list.extend(to_add);
+        let in_download = self.in_download.lock().unwrap();
+        for track in to_add {
+            let key = track.key();
+            if in_download.contains(&key) || list.iter().any(|queued| queued.key() == key) {
+                continue;
+            }
+            list.push_back(track);
+        }
+        drop(in_download);
         drop(list);
         self.notify.notify_waiters();
     }
@@ -587,6 +595,23 @@ mod tests {
         format!(
             "out=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift 2;; *) shift;; esac; done\n{progress}\necho fake-audio > \"$out\"\necho 'download:100.0%'"
         )
+    }
+
+    #[tokio::test]
+    async fn add_to_download_list_skips_queued_and_active_duplicates() {
+        let _guard = serial().await;
+        let dir = tempdir().unwrap();
+        let path = script(dir.path(), "true");
+        let (manager, _downloads) = manager(&dir, path, 0);
+
+        manager.add_to_download_list([song("dQw4w9WgXcQ")]);
+        manager.add_to_download_list([song("dQw4w9WgXcQ")]);
+        assert_eq!(manager.download_list.lock().unwrap().len(), 1);
+
+        let active = song("abcdefghijk");
+        manager.in_download.lock().unwrap().insert(active.key());
+        manager.add_to_download_list([active]);
+        assert_eq!(manager.download_list.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

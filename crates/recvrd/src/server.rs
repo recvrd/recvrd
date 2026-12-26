@@ -1577,16 +1577,21 @@ fn stats_file<S: AudioSink + Send + 'static>(
     track: &Track,
 ) -> Option<TrackFileStats> {
     let key = TrackKey::new(track.provider, track.track_id.clone());
-    let (path, sidecar, cached) = if track.provider == ProviderId::Local {
+    let (path, sidecar) = if track.provider == ProviderId::Local {
         let source = track.source.as_ref()?;
         let path = source.url.strip_prefix("file://").unwrap_or(&source.url);
-        (std::path::PathBuf::from(path), None, true)
+        (std::path::PathBuf::from(path), None)
     } else {
         let path = state.cache.audio_path(track.provider, &track.track_id)?;
         let sidecar = state.cache.sidecar_path(track.provider, &track.track_id);
-        (path, sidecar, state.cache.is_cached(&key))
+        (path, sidecar)
     };
     let metadata = std::fs::metadata(&path).ok()?;
+    let cached = if track.provider == ProviderId::Local {
+        metadata.is_file() && metadata.len() > 0
+    } else {
+        state.cache.is_cached(&key)
+    };
     let modified_unix = metadata
         .modified()
         .ok()
@@ -1628,6 +1633,11 @@ async fn set_track_like<S: AudioSink + Send + 'static>(
     if !provider.validate_id(&track_id) {
         return Err(ApiFailure::bad_request(format!(
             "invalid track ID {provider}:{track_id}"
+        )));
+    }
+    if !recvrd_api::ProviderCapabilities::for_provider(provider).track_like {
+        return Err(ApiFailure::bad_request(format!(
+            "provider {provider} does not support track likes"
         )));
     }
     state
@@ -2010,9 +2020,10 @@ async fn cached_playlists<S: AudioSink + Send + 'static>(
 /// Delete cached files for the requested scope and reset the queue
 /// download statuses. Active downloads stop before their files are
 /// deleted. The file of the current track is kept, and the track is
-/// queued again when its file is missing, so a download in progress
-/// resumes and the current track keeps playing. Playlists, the
-/// queue, the playback state and the settings are kept.
+/// queued again when its file is missing and its provider uses a
+/// download mode, so a download in progress resumes and the current
+/// track keeps playing. Playlists, the queue, the playback state and
+/// the settings are kept.
 async fn cache_clean<S: AudioSink + Send + 'static>(
     State(state): State<AppState<S>>,
     Json(request): Json<CacheCleanRequest>,
@@ -2040,6 +2051,9 @@ async fn cache_clean<S: AudioSink + Send + 'static>(
         }
         if let Some(track) = current_track
             && track.provider != ProviderId::Local
+            && track.provider != ProviderId::Tidal
+            && state.settings.mode(track.provider) != PlaybackMode::Stream
+            && !state.cache.is_cached(&track.key())
         {
             state.downloads.queue_tracks(std::slice::from_ref(&track));
         }
@@ -2276,6 +2290,18 @@ async fn visualizer_events<S: AudioSink + Send + 'static>(
     Ok(Sse::new(stream))
 }
 
+/// Parse the bind IP and combine it with the port. An IPv6 address
+/// needs `SocketAddr::new`; formatting `{bind}:{port}` does not work.
+fn bind_addr(bind: &str, port: u16) -> io::Result<SocketAddr> {
+    let ip = bind.parse::<std::net::IpAddr>().map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid bind address {bind}:{port}: {error}"),
+        )
+    })?;
+    Ok(SocketAddr::new(ip, port))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn serve<S: AudioSink + Send + 'static>(
     bind: &str,
@@ -2294,12 +2320,7 @@ pub async fn serve<S: AudioSink + Send + 'static>(
     providers: Vec<ProviderId>,
     settings: Arc<PlaybackSettingsStore>,
 ) -> io::Result<()> {
-    let addr: SocketAddr = format!("{bind}:{port}").parse().map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("invalid bind address {bind}:{port}: {error}"),
-        )
-    })?;
+    let addr = bind_addr(bind, port)?;
 
     let (events, audio) = {
         let service = playback.lock().await;
@@ -3218,6 +3239,19 @@ mod tests {
             axum::serve(listener, router(state)).await.unwrap();
         });
         (format!("http://{addr}"), server)
+    }
+
+    #[test]
+    fn bind_addr_accepts_ipv4_and_ipv6() {
+        assert_eq!(
+            bind_addr("127.0.0.1", 8080).unwrap(),
+            "127.0.0.1:8080".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            bind_addr("::1", 8080).unwrap(),
+            "[::1]:8080".parse::<SocketAddr>().unwrap()
+        );
+        assert!(bind_addr("localhost", 8080).is_err());
     }
 
     #[tokio::test]
@@ -4273,6 +4307,7 @@ mod tests {
         let (base, server) = start_server(state.clone()).await;
         play_and_queue_tracks(&base).await;
         mark_downloaded(&state, &["abcdefghijk", "zyxwvutsrqp"]).await;
+        downloads.queued.lock().unwrap().clear();
 
         let client = reqwest::Client::new();
         let result: serde_json::Value = client
@@ -4304,12 +4339,8 @@ mod tests {
         assert!(downloads.stopped());
         assert_eq!(downloads.resets(), 1);
         assert!(
-            downloads
-                .queued
-                .lock()
-                .unwrap()
-                .contains(&"abcdefghijk".to_string()),
-            "the current track is queued again after the clean"
+            downloads.queued.lock().unwrap().is_empty(),
+            "a cached current track stays cached after the clean"
         );
 
         let queue: serde_json::Value = client
@@ -4322,6 +4353,78 @@ mod tests {
             .unwrap();
         assert_eq!(queue["items"][0]["download"]["state"], "downloaded");
         assert_eq!(queue["items"][1]["download"]["state"], "not_downloaded");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cache_clean_queues_a_missing_current_track() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_cache(dir.path());
+        let downloads = Arc::new(MockDownloads::default());
+        let state = test_state_in_with(
+            dir.path(),
+            Arc::new(MockMusicApi::default()),
+            downloads.clone(),
+        );
+        let (base, server) = start_server(state).await;
+        play_and_queue_tracks(&base).await;
+        std::fs::remove_file(dir.path().join("downloads/youtube/abcdefghijk.mp4")).unwrap();
+        std::fs::remove_file(dir.path().join("downloads/youtube/abcdefghijk.json")).unwrap();
+        downloads.queued.lock().unwrap().clear();
+
+        let response = reqwest::Client::new()
+            .post(format!("{base}/api/cache/clean"))
+            .json(&serde_json::json!({"scope": "downloads"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            *downloads.queued.lock().unwrap(),
+            vec!["abcdefghijk".to_string()]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cache_clean_does_not_queue_a_streamed_current_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let downloads = Arc::new(MockDownloads::default());
+        let state = test_state_in_with(
+            dir.path(),
+            Arc::new(MockMusicApi::default()),
+            downloads.clone(),
+        );
+        state
+            .settings
+            .set_mode(ProviderId::Rss, PlaybackMode::Stream)
+            .unwrap();
+        let (base, server) = start_server(state).await;
+        let client = reqwest::Client::new();
+        let mut rss_track = track("0123456789abcdef0123456789abcdef");
+        rss_track.provider = ProviderId::Rss;
+        client
+            .post(format!("{base}/api/queue"))
+            .json(&QueueRequest {
+                track: rss_track,
+                position: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        downloads.queued.lock().unwrap().clear();
+
+        let response = client
+            .post(format!("{base}/api/cache/clean"))
+            .json(&serde_json::json!({"scope": "downloads"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert!(
+            downloads.queued.lock().unwrap().is_empty(),
+            "a streamed track must not be queued for download"
+        );
         server.abort();
     }
 
@@ -6454,7 +6557,10 @@ mod tests {
             .unwrap();
         assert_eq!(detail["playlist"]["item_count"], 4);
         assert_eq!(detail["tracks"].as_array().unwrap().len(), 4);
-        assert_eq!(detail["tracks"][3]["cached"], true);
+        assert!(
+            detail["tracks"][3].get("cached").is_none(),
+            "a local track without a file is not cached"
+        );
 
         let removed = client
             .post(format!("{base}/api/local-playlists/{id}/tracks/remove"))
@@ -6718,6 +6824,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let unsupported = client
+            .put(format!(
+                "{base}/api/tracks/rss/0123456789abcdef0123456789abcdef/like"
+            ))
+            .json(&SetTrackLikeRequest { liked: true })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unsupported.status(), reqwest::StatusCode::BAD_REQUEST);
         server.abort();
     }
 

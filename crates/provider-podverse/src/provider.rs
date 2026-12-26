@@ -320,9 +320,31 @@ impl CoverFetcher for PodverseProvider {
         {
             return None;
         }
-        let bytes = response.bytes().await.ok()?;
-        (bytes.len() >= MIN_COVER_BYTES && bytes.len() <= MAX_COVER_BYTES).then(|| bytes.to_vec())
+        let bytes = read_body_limited(response, MAX_COVER_BYTES).await.ok()?;
+        (bytes.len() >= MIN_COVER_BYTES).then_some(bytes)
     }
+}
+
+/// Read a response body without allocating more than `max_bytes`.
+async fn read_body_limited(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(format!("response is larger than {max_bytes} bytes"));
+    }
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("response is larger than {max_bytes} bytes"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 fn check_provider(provider: ProviderId) -> Result<(), String> {
@@ -1079,6 +1101,32 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("is not synced"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn read_body_limited_rejects_a_body_over_the_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 1024];
+            let _ = stream.read(&mut buffer).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd",
+                )
+                .await;
+        });
+        let response = reqwest::Client::new()
+            .get(format!("http://{address}/cover.jpg"))
+            .send()
+            .await
+            .unwrap();
+
+        let error = read_body_limited(response, 3).await.unwrap_err();
+
+        assert!(error.contains("larger than"), "{error}");
+        handle.await.unwrap();
     }
 
     #[tokio::test]

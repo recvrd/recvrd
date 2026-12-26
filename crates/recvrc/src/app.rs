@@ -482,7 +482,12 @@ impl App {
 
     /// Return true when the daemon reports an auth problem.
     pub fn auth_problem(&self) -> Option<String> {
-        let auth = &self.status.as_ref()?.auth;
+        let auth = self
+            .providers
+            .iter()
+            .find(|provider| provider.id == self.provider)
+            .map(|provider| &provider.auth)
+            .or_else(|| self.status.as_ref().map(|status| &status.auth))?;
         if auth.state == AuthState::Ok {
             return None;
         }
@@ -582,17 +587,25 @@ impl App {
             }
             DaemonEvent::LibraryChanged => self.refresh_library(),
             DaemonEvent::Providers(providers) => {
+                let first_load = self.providers.is_empty();
                 let known: Vec<ProviderId> = providers.iter().map(|provider| provider.id).collect();
                 self.providers = providers;
+                let default = self
+                    .providers
+                    .iter()
+                    .find(|provider| provider.default)
+                    .map(|provider| provider.id);
+                if first_load
+                    && let Some(default) = default
+                    && default != self.provider
+                {
+                    self.provider = default;
+                    return vec![Command::SetProvider(default)];
+                }
                 if known.contains(&self.provider) {
                     Vec::new()
                 } else {
-                    let default = self
-                        .providers
-                        .iter()
-                        .find(|provider| provider.default)
-                        .map(|provider| provider.id)
-                        .unwrap_or(ProviderId::default_provider());
+                    let default = default.unwrap_or(ProviderId::default_provider());
                     self.provider = default;
                     vec![Command::SetProvider(default)]
                 }
@@ -2161,6 +2174,64 @@ mod tests {
             app.auth_problem(),
             Some("The YouTube Music session expired.".to_string())
         );
+    }
+
+    #[test]
+    fn auth_problem_follows_the_active_provider() {
+        use recvrd_api::ProviderInfo;
+
+        let mut app = App::new("http://localhost");
+        app.status = Some(status());
+        app.handle_daemon_event(DaemonEvent::Providers(vec![
+            ProviderInfo::new(
+                ProviderId::Youtube,
+                AuthStatus {
+                    state: AuthState::Expired,
+                    source: None,
+                    message: Some("The YouTube Music session expired.".to_string()),
+                },
+                recvrd_api::PlaybackMode::Download,
+            ),
+            ProviderInfo::new(
+                ProviderId::Rss,
+                AuthStatus::default(),
+                recvrd_api::PlaybackMode::Download,
+            ),
+        ]));
+
+        assert_eq!(
+            app.auth_problem(),
+            Some("The YouTube Music session expired.".to_string())
+        );
+        app.provider = ProviderId::Rss;
+        assert_eq!(app.auth_problem(), None);
+    }
+
+    #[test]
+    fn first_provider_list_selects_the_daemon_default() {
+        use recvrd_api::ProviderInfo;
+
+        let mut app = App::new("http://localhost");
+        let mut rss = ProviderInfo::new(
+            ProviderId::Rss,
+            AuthStatus::default(),
+            recvrd_api::PlaybackMode::Download,
+        );
+        rss.default = true;
+        let commands = app.handle_daemon_event(DaemonEvent::Providers(vec![
+            ProviderInfo::new(
+                ProviderId::Youtube,
+                AuthStatus::default(),
+                recvrd_api::PlaybackMode::Download,
+            ),
+            rss,
+        ]));
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::SetProvider(ProviderId::Rss)]
+        ));
+        assert_eq!(app.provider, ProviderId::Rss);
+        assert_eq!(app.provider_name(), "RSS");
     }
 
     #[test]

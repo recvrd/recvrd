@@ -35,7 +35,10 @@ pub(crate) fn duration_secs(text: &str) -> Option<u64> {
         ),
         _ => return None,
     };
-    let total = hours * 3600 + minutes * 60 + seconds;
+    let total = hours
+        .checked_mul(3600)?
+        .checked_add(minutes.checked_mul(60)?)?
+        .checked_add(seconds)?;
     (total > 0 && total <= MAX_DURATION_SECS).then_some(total)
 }
 
@@ -256,6 +259,17 @@ mod tests {
             retry_delay: Duration::from_millis(10),
             retry_at: None,
         }
+    }
+
+    #[test]
+    fn duration_parsing_rejects_values_outside_the_supported_range() {
+        assert_eq!(duration_secs("3:05"), Some(185));
+        assert_eq!(duration_secs("1:02:03"), Some(3723));
+        assert_eq!(duration_secs("0:00"), None);
+        assert_eq!(duration_secs("bad"), None);
+        assert_eq!(duration_secs("18446744073709551615:00"), None);
+        assert_eq!(duration_secs("18446744073709551615:59:59"), None);
+        assert_eq!(duration_secs("25:00:00"), None);
     }
 
     #[tokio::test]
