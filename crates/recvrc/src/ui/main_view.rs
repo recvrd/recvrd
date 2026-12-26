@@ -14,6 +14,7 @@ use crate::mouse::{Hit, HitMap};
 use crate::ui::{ACCENT, BG, BORDER, DANGER, FG, FG_MUTED, SELECTION, SUCCESS, WARNING};
 
 /// Render the main view.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,

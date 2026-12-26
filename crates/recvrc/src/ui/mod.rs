@@ -130,6 +130,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     app.hitmap = hitmap;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_frame(
     frame: &mut Frame,
     app: &mut App,

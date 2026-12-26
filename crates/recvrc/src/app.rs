@@ -145,13 +145,13 @@ pub enum ContextAction {
 #[derive(Debug, Clone)]
 pub enum InputAction {
     /// Create a playlist.
-    CreatePlaylist,
+    Create,
     /// Rename a playlist.
-    RenamePlaylist(String),
+    Rename(String),
     /// Create a local playlist.
-    CreateLocalPlaylist,
+    CreateLocal,
     /// Rename a local playlist.
-    RenameLocalPlaylist(String),
+    RenameLocal(String),
 }
 
 /// A text input dialog.
@@ -1173,14 +1173,14 @@ impl App {
                 }
                 self.overlay = None;
                 match action {
-                    InputAction::CreatePlaylist => vec![Command::CreatePlaylist { title: value }],
-                    InputAction::RenamePlaylist(id) => {
+                    InputAction::Create => vec![Command::CreatePlaylist { title: value }],
+                    InputAction::Rename(id) => {
                         vec![Command::RenamePlaylist { id, title: value }]
                     }
-                    InputAction::CreateLocalPlaylist => {
+                    InputAction::CreateLocal => {
                         vec![Command::CreateLocalPlaylist { name: value }]
                     }
-                    InputAction::RenameLocalPlaylist(id) => {
+                    InputAction::RenameLocal(id) => {
                         vec![Command::RenameLocalPlaylist { id, name: value }]
                     }
                 }
@@ -1374,7 +1374,7 @@ impl App {
                 self.overlay = Some(Overlay::Input(InputModal {
                     title: "Rename playlist".to_string(),
                     value,
-                    action: InputAction::RenamePlaylist(id),
+                    action: InputAction::Rename(id),
                 }));
                 Vec::new()
             }
@@ -1398,7 +1398,7 @@ impl App {
                 self.overlay = Some(Overlay::Input(InputModal {
                     title: "Rename local playlist".to_string(),
                     value,
-                    action: InputAction::RenameLocalPlaylist(id),
+                    action: InputAction::RenameLocal(id),
                 }));
                 Vec::new()
             }
@@ -2186,9 +2186,9 @@ impl App {
             },
             value: String::new(),
             action: if local {
-                InputAction::CreateLocalPlaylist
+                InputAction::CreateLocal
             } else {
-                InputAction::CreatePlaylist
+                InputAction::Create
             },
         }));
     }
@@ -2205,7 +2205,7 @@ impl App {
             self.overlay = Some(Overlay::Input(InputModal {
                 title: "Rename local playlist".to_string(),
                 value: playlist.name,
-                action: InputAction::RenameLocalPlaylist(playlist.id),
+                action: InputAction::RenameLocal(playlist.id),
             }));
             return Vec::new();
         }
@@ -2228,9 +2228,9 @@ impl App {
             },
             value: playlist.name,
             action: if local {
-                InputAction::RenameLocalPlaylist(playlist.id)
+                InputAction::RenameLocal(playlist.id)
             } else {
-                InputAction::RenamePlaylist(playlist.id)
+                InputAction::Rename(playlist.id)
             },
         }));
         Vec::new()
@@ -3014,7 +3014,7 @@ mod tests {
         assert!(matches!(
             app.overlay,
             Some(Overlay::Input(InputModal {
-                action: InputAction::RenameLocalPlaylist(ref id),
+                action: InputAction::RenameLocal(ref id),
                 ..
             })) if id == "lp1"
         ));
