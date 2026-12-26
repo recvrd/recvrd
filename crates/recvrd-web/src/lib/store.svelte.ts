@@ -500,6 +500,7 @@ export class AppStore {
       this.syncTidalPoll();
     } catch (error) {
       this.report(error);
+      await this.loadTidalLogin();
     }
   }
 
