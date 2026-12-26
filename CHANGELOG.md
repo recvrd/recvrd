@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-12-26
 
 ### Added
 
@@ -34,6 +34,7 @@
   position. Keep the daemon paused at the same position while video plays.
   Closing the dialog or choosing an audio format resumes audio at the video
   position. Video controls stay native.
+- Read the RSS feed snapshot once for each cached playlist request.
 - Rename the terminal client from `recvc` to `recvrc`. The `recvc` and `ytmc`
   binaries and the `RECVC_*` and `YTMC_*` variables remain aliases for one
   release.
@@ -46,6 +47,8 @@
 - Limit automatic downloads to the current track and the next track. Enforce
   the cache limit for queued tracks and keep only the current track.
 - Do not restart the track when switching between audio and video formats.
+- Fix code audit findings in playback, cache, provider parsing, the terminal
+  client, MCP and MPRIS.
 - Start remote streams without blocking the Tokio runtime. Slow network
   setup no longer fails with an audio start timeout.
 - Keep signed stream URLs, read chunks and TIDAL API bodies out of the
