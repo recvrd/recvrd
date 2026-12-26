@@ -18,6 +18,12 @@
   binaries and the `RECVC_*` and `YTMC_*` variables remain aliases for one
   release.
 
+### Fixed
+
+- Start remote streams without blocking the Tokio runtime. Slow network
+  setup no longer fails with an audio start timeout.
+- Keep signed stream URLs and per-chunk read logs out of the default log.
+
 ## 0.8.2 — 2026-12-12
 
 ### Added

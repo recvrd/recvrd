@@ -914,8 +914,11 @@ fn quarantine(path: &Path, cache_dir: &Path) {
 }
 
 fn init_logging() {
-    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-        .try_init();
+    // The stream downloader logs every read chunk and the signed URL at info.
+    let _ = env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,stream_download=warn"),
+    )
+    .try_init();
 }
 
 #[cfg(test)]

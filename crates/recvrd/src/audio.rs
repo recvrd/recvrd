@@ -30,6 +30,37 @@ enum AudioCommand {
 const STREAM_RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Longest delay between output stream retries.
 const STREAM_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
+/// Longest wait for a local file to open and start decoding.
+const AUDIO_START_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest wait for a remote stream to connect and decode its headers.
+/// A slow CDN can take several seconds to send the first bytes.
+const STREAM_START_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The wait limit for one play request.
+fn start_timeout(is_stream: bool) -> Duration {
+    if is_stream {
+        STREAM_START_TIMEOUT
+    } else {
+        AUDIO_START_TIMEOUT
+    }
+}
+
+/// Wait for the audio thread while its stream task can still run.
+///
+/// A remote stream downloads on the Tokio runtime. Blocking a worker
+/// without `block_in_place` lets the runtime starve that task.
+fn wait_for_audio_reply<T>(
+    response: &mpsc::Receiver<T>,
+    timeout: Duration,
+) -> Result<T, mpsc::RecvTimeoutError> {
+    let multi_thread = tokio::runtime::Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if multi_thread {
+        tokio::task::block_in_place(|| response.recv_timeout(timeout))
+    } else {
+        response.recv_timeout(timeout)
+    }
+}
 
 /// A rodio sink that lives on a dedicated thread, so the non-Send audio stream
 /// never enters the async runtime.
@@ -264,15 +295,21 @@ impl AudioSink for RodioSink {
     type Error = std::io::Error;
 
     fn play(&mut self, _track: &Track, source: PlaybackSource) -> Result<(), Self::Error> {
+        let timeout = start_timeout(matches!(source, PlaybackSource::Stream(_)));
         let (reply, response) = mpsc::sync_channel(1);
         self.send(AudioCommand::Play { source, reply })?;
-        match response.recv_timeout(Duration::from_secs(5)) {
+        match wait_for_audio_reply(&response, timeout) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(message)) => Err(std::io::Error::other(message)),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "audio start timed out",
-            )),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // The audio thread can still finish loading a stream after
+                // this wait ends. Stop it so it does not play on its own.
+                let _ = self.send(AudioCommand::Stop);
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "audio start timed out",
+                ))
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 Err(std::io::Error::other("audio thread stopped"))
             }
@@ -294,7 +331,7 @@ impl AudioSink for RodioSink {
     fn seek(&mut self, position: Duration) -> Result<(), Self::Error> {
         let (reply, response) = mpsc::sync_channel(1);
         self.send(AudioCommand::Seek { position, reply })?;
-        match response.recv_timeout(Duration::from_secs(5)) {
+        match wait_for_audio_reply(&response, Duration::from_secs(5)) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(message)) => Err(std::io::Error::other(message)),
             Err(mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(
@@ -341,6 +378,32 @@ impl AudioSink for RodioSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_streams_wait_longer_than_files() {
+        assert_eq!(start_timeout(false), AUDIO_START_TIMEOUT);
+        assert_eq!(start_timeout(true), STREAM_START_TIMEOUT);
+        assert!(STREAM_START_TIMEOUT > AUDIO_START_TIMEOUT);
+    }
+
+    #[test]
+    fn waiting_for_audio_does_not_starve_the_runtime() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(async {
+            let (reply, response) = mpsc::sync_channel::<Result<(), String>>(1);
+            tokio::spawn(async move {
+                reply.send(Ok(())).unwrap();
+            });
+            tokio::spawn(async move { wait_for_audio_reply(&response, Duration::from_secs(1)) })
+                .await
+                .unwrap()
+        });
+        assert!(result.is_ok());
+    }
 
     #[test]
     fn drain_player_errors_returns_queued_errors() {
