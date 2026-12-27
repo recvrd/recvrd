@@ -3,7 +3,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -25,6 +25,8 @@ use common_structs::SampleFormat;
 /// The output channels. The mixer converts every source to stereo.
 const CHANNELS: usize = 2;
 const RING_SECONDS: usize = 1;
+/// Output buffer size in frames. Small buffers keep mute and flush latency low.
+const BUFFER_FRAMES: usize = 1024;
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The bytes in one sample of the output format.
@@ -47,6 +49,51 @@ fn spa_format(format: SampleFormat) -> spa::param::audio::AudioFormat {
         SampleFormat::S32 => spa::param::audio::AudioFormat::S32LE,
         SampleFormat::S24 => spa::param::audio::AudioFormat::S24LE,
     }
+}
+
+/// Ask PipeWire for small output buffers. Without this param the stream
+/// uses large buffers that delay flushes and mute changes by a quarter of
+/// a second, which makes format switches stutter.
+fn serialize_buffers_param(format: SampleFormat) -> Option<Vec<u8>> {
+    let frame_bytes = frame_bytes(format) as i32;
+    let size = BUFFER_FRAMES as i32 * frame_bytes;
+    let memfd_bit = 1 << spa::sys::SPA_DATA_MemFd;
+    let pod = spa::pod::Value::Object(spa::pod::Object {
+        type_: spa::sys::SPA_TYPE_OBJECT_ParamBuffers,
+        id: spa::sys::SPA_PARAM_Buffers,
+        properties: vec![
+            spa::pod::Property::new(
+                spa::sys::SPA_PARAM_BUFFERS_buffers,
+                spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                    spa::utils::ChoiceFlags::empty(),
+                    spa::utils::ChoiceEnum::Range {
+                        default: 2,
+                        min: 1,
+                        max: 16,
+                    },
+                ))),
+            ),
+            spa::pod::Property::new(spa::sys::SPA_PARAM_BUFFERS_blocks, spa::pod::Value::Int(1)),
+            spa::pod::Property::new(spa::sys::SPA_PARAM_BUFFERS_size, spa::pod::Value::Int(size)),
+            spa::pod::Property::new(
+                spa::sys::SPA_PARAM_BUFFERS_stride,
+                spa::pod::Value::Int(frame_bytes),
+            ),
+            spa::pod::Property::new(
+                spa::sys::SPA_PARAM_BUFFERS_dataType,
+                spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                    spa::utils::ChoiceFlags::empty(),
+                    spa::utils::ChoiceEnum::Flags {
+                        default: memfd_bit,
+                        flags: vec![memfd_bit],
+                    },
+                ))),
+            ),
+        ],
+    });
+    spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &pod)
+        .ok()
+        .map(|values| values.0.into_inner())
 }
 
 /// Write one clamped float sample in the output format.
@@ -79,6 +126,11 @@ struct Shared {
     /// The sink has no track source. The decoder thread stops filling
     /// the ring buffer with mixer silence after this flag is set.
     source_finished: AtomicBool,
+    /// Current logical output volume, 0-100. Applied in the output
+    /// callback so the ring buffer always holds live audio.
+    volume: AtomicU32,
+    /// Silence the output while keeping the ring buffer running.
+    muted: AtomicBool,
     sink_name: Mutex<Option<String>>,
     /// The output sample rate in Hz.
     sample_rate: u32,
@@ -99,6 +151,8 @@ impl Shared {
             failed: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             source_finished: AtomicBool::new(false),
+            volume: AtomicU32::new(100),
+            muted: AtomicBool::new(false),
             sink_name: Mutex::new(
                 known_sink()
                     .lock()
@@ -186,6 +240,16 @@ impl PipeWireOutput {
 
     pub(crate) fn set_paused(&self, paused: bool) {
         self.shared.paused.store(paused, Ordering::Release);
+    }
+
+    pub(crate) fn set_volume(&self, volume: u8) {
+        self.shared
+            .volume
+            .store(u32::from(volume.min(100)), Ordering::Release);
+    }
+
+    pub(crate) fn set_muted(&self, muted: bool) {
+        self.shared.muted.store(muted, Ordering::Release);
     }
 
     /// Discard the samples that the decoder buffered. This function waits for
@@ -438,6 +502,7 @@ fn run(
             *pw::keys::MEDIA_CATEGORY => "Playback",
             *pw::keys::AUDIO_CHANNELS => "2",
             *pw::keys::NODE_NAME => "recvrd",
+            *pw::keys::NODE_LATENCY => "1024/48000",
         },
     ) {
         Ok(stream) => stream,
@@ -545,7 +610,10 @@ fn run(
             return;
         }
     };
-    let mut params = [pod];
+    let buffer_values = serialize_buffers_param(shared.format);
+    let buffer_pod = buffer_values.as_deref().and_then(Pod::from_bytes);
+    let mut all_params = [pod, buffer_pod.unwrap_or(pod)];
+    let n_params = if buffer_pod.is_some() { 2 } else { 1 };
 
     if let Err(error) = stream.connect(
         spa::utils::Direction::Output,
@@ -553,7 +621,7 @@ fn run(
         pw::stream::StreamFlags::AUTOCONNECT
             | pw::stream::StreamFlags::MAP_BUFFERS
             | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
+        &mut all_params[..n_params],
     ) {
         let _ = ready.send(Err(format!(
             "could not connect the PipeWire output stream: {error}"
@@ -716,6 +784,17 @@ fn write_samples(data: &mut StreamData, slice: &mut [u8]) -> (bool, bool, usize)
     };
 
     let frames_to_write = written_samples / CHANNELS;
+
+    let gain = if data.shared.muted.load(Ordering::Acquire) {
+        0.0
+    } else {
+        data.shared.volume.load(Ordering::Relaxed) as f32 / 100.0
+    };
+    if gain != 1.0 {
+        for sample in &mut data.scratch[..written_samples] {
+            *sample *= gain;
+        }
+    }
 
     if let Some(visualizer) = &mut data.visualizer {
         for frame in 0..frames_to_write {
@@ -1031,6 +1110,36 @@ mod tests {
         assert_eq!(data.shared.flush_ack.load(Ordering::Acquire), 1);
         assert_eq!(data.shared.consumed.load(Ordering::Acquire), 2);
         assert!(slice.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn muted_output_writes_silence_but_consumes_the_ring() {
+        let (mut producer, mut data) = stream_data();
+        producer.push(0.25).unwrap();
+        producer.push(-0.5).unwrap();
+        data.shared.muted.store(true, Ordering::Release);
+        let mut slice = vec![0; 2 * frame_bytes(SampleFormat::F32)];
+
+        let (_, _, written) = write_samples(&mut data, &mut slice);
+
+        assert_eq!(written, 2);
+        assert_eq!(data.shared.buffered_samples(), 0);
+        assert_eq!(sample_at(&slice, 0), 0.0);
+        assert_eq!(sample_at(&slice, 1), 0.0);
+    }
+
+    #[test]
+    fn output_volume_scales_the_samples() {
+        let (mut producer, mut data) = stream_data();
+        producer.push(0.5).unwrap();
+        producer.push(-0.5).unwrap();
+        data.shared.volume.store(50, Ordering::Release);
+        let mut slice = vec![0; 2 * frame_bytes(SampleFormat::F32)];
+
+        write_samples(&mut data, &mut slice);
+
+        assert_eq!(sample_at(&slice, 0), 0.25);
+        assert_eq!(sample_at(&slice, 1), -0.25);
     }
 
     #[test]

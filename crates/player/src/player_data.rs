@@ -37,6 +37,7 @@ impl PlayerData {
     }
 
     /// Returns the volume as a f32 between 0.0 and 1.0
+    #[cfg(not(target_os = "linux"))]
     pub fn volume_f32(&self) -> f32 {
         f32::from(self.volume()) / 100.0
     }

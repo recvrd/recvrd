@@ -278,6 +278,7 @@ export function makeApi(
         tracks,
       ),
     ),
+    muteOutput: vi.fn(async (_muted: boolean) => status),
     search: vi.fn(async () => makeSearchResults(tracks, playlists.slice(0, 1))),
     trackDetail: vi.fn(async (provider, trackId) =>
       makeTrackDetail(

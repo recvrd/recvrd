@@ -3,7 +3,12 @@ import { tick } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import VideoPlayer from './VideoPlayer.svelte';
 import { AppStore } from '../store.svelte';
-import { makeApi, makeFormattedTrack } from '../../test/fixtures';
+import {
+  makeApi,
+  makeFormattedTrack,
+  makeQueue,
+  makeStatus,
+} from '../../test/fixtures';
 
 describe('VideoPlayer', () => {
   it('plays the selected video format from the media route and closes', async () => {
@@ -70,5 +75,67 @@ describe('VideoPlayer', () => {
     await fireEvent(video, new Event('pause'));
     expect(store.videoPlaying).toBe(false);
     expect(store.videoPositionSecs).toBe(58);
+  });
+
+  it('prepares muted video synced to daemon audio before the handoff', async () => {
+    const track = makeFormattedTrack('v1');
+    const initial = makeStatus({
+      playback: {
+        ...makeStatus().playback,
+        state: 'playing',
+        current: track,
+        position_secs: 42,
+      },
+    });
+    const api = makeApi({}, makeQueue([track]), initial);
+    const store = new AppStore(api);
+    store.status = initial;
+    store.queue = makeQueue([track]);
+    await store.selectCurrentFormat('video-1080p');
+    expect(store.videoPreparing).toBe(true);
+
+    render(VideoPlayer, { props: { store } });
+    await tick();
+    expect(screen.getByText('Buffering video…')).toBeInTheDocument();
+    const video = document.querySelector('video')!;
+    expect(video.muted).toBe(true);
+    expect(video.controls).toBe(false);
+
+    let paused = true;
+    Object.defineProperty(video, 'readyState', { value: 1, configurable: true });
+    Object.defineProperty(video, 'paused', {
+      get: () => paused,
+      configurable: true,
+    });
+    Object.defineProperty(video, 'ended', { value: false, configurable: true });
+    Object.defineProperty(video, 'seeking', { value: false, configurable: true });
+    Object.defineProperty(video, 'currentTime', {
+      value: 0,
+      writable: true,
+      configurable: true,
+    });
+    const play = vi.fn(async () => {
+      paused = false;
+    });
+    video.play = play as typeof video.play;
+    video.pause = vi.fn(() => {
+      paused = true;
+    }) as typeof video.pause;
+
+    await fireEvent(video, new Event('loadedmetadata'));
+    await tick();
+    expect(play).toHaveBeenCalled();
+    // The initial seek targets slightly ahead of the daemon so the remote
+    // Range request does not leave the video behind.
+    expect(video.currentTime).toBeGreaterThanOrEqual(42);
+    expect(video.currentTime).toBeLessThan(43);
+    expect(api.selectFormat).not.toHaveBeenCalled();
+
+    await store.finishVideoHandoff(42);
+    await tick();
+    expect(store.videoPreparing).toBe(false);
+    expect(video.muted).toBe(false);
+    expect(video.controls).toBe(true);
+    expect(api.muteOutput).toHaveBeenCalledWith(true);
   });
 });

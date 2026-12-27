@@ -20,6 +20,7 @@ pub struct Player {
     data: PlayerData,
     error_sender: Sender<PlayError>,
     options: PlayerOptions,
+    output_muted: bool,
 }
 
 impl Player {
@@ -30,16 +31,17 @@ impl Player {
             options.format(),
         )?;
 
-        sink.set_volume(options.initial_volume_f32());
-
-        Ok(Self {
+        let player = Self {
             sink,
             mixer,
             output,
             data: PlayerData::new(options.initial_volume()),
             error_sender,
             options,
-        })
+            output_muted: false,
+        };
+        player.apply_volume();
+        Ok(player)
     }
 
     pub fn update(&self) -> Result<Self, PlayError> {
@@ -49,16 +51,39 @@ impl Player {
             self.options.format(),
         )?;
 
-        sink.set_volume(self.data.volume_f32());
-
-        Ok(Self {
+        let player = Self {
             sink,
             mixer,
             output,
             error_sender: self.error_sender.clone(),
             data: self.data.clone(),
             options: self.options.clone(),
-        })
+            output_muted: self.output_muted,
+        };
+        player.apply_volume();
+        Ok(player)
+    }
+
+    /// Apply the logical volume and output mute to the active output.
+    ///
+    /// On Linux the gain runs in the PipeWire output callback, so the ring
+    /// buffer always holds live audio. This makes mute, unmute and volume
+    /// changes instant without dropping decoded samples. The other backends
+    /// apply the gain through the rodio sink directly.
+    fn apply_volume(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.output.set_volume(self.data.volume());
+            self.output.set_muted(self.output_muted);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.sink.set_volume(if self.output_muted {
+                0.0
+            } else {
+                self.data.volume_f32()
+            });
+        }
     }
 
     fn prepare_new_source(&mut self) {
@@ -73,7 +98,7 @@ impl Player {
 
     pub fn change_volume(&mut self, positive: bool) {
         self.data.change_volume(positive);
-        self.sink.set_volume(self.data.volume_f32());
+        self.apply_volume();
     }
 
     pub fn is_finished(&self) -> bool {
@@ -141,7 +166,7 @@ impl Player {
             self.sink = Sink::connect_new(&self.mixer);
         }
 
-        self.sink.set_volume(self.data.volume_f32());
+        self.apply_volume();
         self.sink.append(decoder);
 
         Ok(())
@@ -182,7 +207,7 @@ impl Player {
             self.sink = Sink::connect_new(&self.mixer);
         }
 
-        self.sink.set_volume(self.data.volume_f32());
+        self.apply_volume();
         self.sink.append(decoder);
 
         Ok(())
@@ -331,7 +356,12 @@ impl Player {
     pub fn set_volume(&mut self, mut volume: i32) {
         volume = volume.clamp(0, 100);
         self.data.set_volume(volume as u8);
-        self.sink.set_volume((volume as f32) / 100.0);
+        self.apply_volume();
+    }
+
+    pub fn set_output_muted(&mut self, muted: bool) {
+        self.output_muted = muted;
+        self.apply_volume();
     }
 
     pub fn pause(&mut self) {

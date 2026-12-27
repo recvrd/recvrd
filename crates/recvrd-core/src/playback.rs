@@ -119,6 +119,11 @@ pub trait AudioSink {
     fn stop(&mut self) -> Result<(), Self::Error>;
     fn seek(&mut self, position: Duration) -> Result<(), Self::Error>;
     fn set_volume(&mut self, volume: u8) -> Result<(), Self::Error>;
+    /// Silence or restore the output without changing the logical volume.
+    fn set_output_muted(&mut self, muted: bool) -> Result<(), Self::Error> {
+        let _ = muted;
+        Ok(())
+    }
     /// Total length of the loaded media, when the sink knows it.
     fn duration(&self) -> Option<Duration> {
         None
@@ -244,6 +249,8 @@ pub struct PlaybackService<S: AudioSink> {
     position: Duration,
     started_at: Option<Instant>,
     volume: u8,
+    /// Silence the audio sink without changing the logical volume.
+    output_muted: bool,
     sink: S,
     cache_dir: PathBuf,
     events: EventBus,
@@ -252,6 +259,9 @@ pub struct PlaybackService<S: AudioSink> {
     /// Position saved by a format switch that did not start playback.
     /// The next play command starts the new source at this position.
     reload_on_resume: Option<Duration>,
+    /// Source that the paused sink still holds. A format switch back to
+    /// this source can seek and resume without reopening the stream.
+    sink_source: Option<(TrackSource, PlaybackSourceKind)>,
     offline: bool,
     settings: Arc<PlaybackSettingsStore>,
     streams: Arc<dyn StreamFactory>,
@@ -322,12 +332,14 @@ impl<S: AudioSink> PlaybackService<S> {
             position: Duration::ZERO,
             started_at: None,
             volume: initial_volume.min(100),
+            output_muted: false,
             sink,
             cache_dir: cache_dir.into(),
             events,
             wait_for_downloads: false,
             pending_start: false,
             reload_on_resume: None,
+            sink_source: None,
             offline: false,
             settings,
             streams,
@@ -1163,6 +1175,8 @@ impl<S: AudioSink> PlaybackService<S> {
         self.started_at = None;
         self.pending_start = false;
         self.reload_on_resume = None;
+        self.sink_source = None;
+        self.reset_output_muted();
         self.status = PlaybackStatus::Stopped;
         self.source_kind = None;
         self.current_play = None;
@@ -1175,6 +1189,7 @@ impl<S: AudioSink> PlaybackService<S> {
 
     pub async fn play_playlist(&mut self, tracks: Vec<Track>) -> Result<(), PlaybackError> {
         self.reload_on_resume = None;
+        self.reset_output_muted();
         self.record_current_position();
         self.clear_resume();
         self.queue.replace(tracks);
@@ -1193,6 +1208,7 @@ impl<S: AudioSink> PlaybackService<S> {
             return Err(PlaybackError::NotCached);
         }
         self.reload_on_resume = None;
+        self.reset_output_muted();
         self.record_current_position();
         self.clear_resume();
         self.queue.play_now(track);
@@ -1209,12 +1225,14 @@ impl<S: AudioSink> PlaybackService<S> {
         self.record_current_play(false);
         self.clear_resume();
         let _ = self.sink.stop();
+        self.sink_source = None;
         self.queue.play_now(track.clone());
         self.status = PlaybackStatus::Paused;
         self.position = Duration::ZERO;
         self.started_at = None;
         self.pending_start = false;
         self.source_kind = None;
+        self.reset_output_muted();
         self.restart_pending = None;
         self.restart_at = None;
         self.restart_delay = STREAM_RESTART_RETRY;
@@ -1267,6 +1285,30 @@ impl<S: AudioSink> PlaybackService<S> {
             self.clamp_pending_position(position.unwrap_or_else(|| self.current_position()));
         let should_play = play.unwrap_or(self.status == PlaybackStatus::Playing);
         if should_play {
+            if self.status == PlaybackStatus::Paused
+                && self.reload_on_resume.is_some()
+                && self
+                    .sink_source
+                    .as_ref()
+                    .is_some_and(|(source, _)| updated.source.as_deref() == Some(source))
+            {
+                let kind = self.sink_source.as_ref().map(|(_, kind)| *kind);
+                if self.sink.seek(target).is_ok() && self.sink.resume().is_ok() {
+                    self.reload_on_resume = None;
+                    self.restart_pending = None;
+                    self.restart_at = None;
+                    self.restart_delay = STREAM_RESTART_RETRY;
+                    self.pending_start = false;
+                    self.status = PlaybackStatus::Playing;
+                    self.position = target;
+                    self.started_at = Some(Instant::now());
+                    self.source_kind = kind;
+                    self.record_position(target);
+                    self.begin_play(&updated, true);
+                    self.publish_all();
+                    return Ok(updated);
+                }
+            }
             self.restart_pending = Some(target);
             self.restart_at = None;
             self.restart_delay = STREAM_RESTART_RETRY;
@@ -1282,7 +1324,12 @@ impl<S: AudioSink> PlaybackService<S> {
             return Ok(updated);
         }
         let was_stopped = self.status == PlaybackStatus::Stopped;
-        let _ = self.sink.stop();
+        if was_stopped {
+            let _ = self.sink.stop();
+            self.sink_source = None;
+        } else {
+            let _ = self.sink.pause();
+        }
         self.restart_pending = None;
         self.restart_at = None;
         self.restart_delay = STREAM_RESTART_RETRY;
@@ -1358,6 +1405,8 @@ impl<S: AudioSink> PlaybackService<S> {
         self.source_kind = None;
         self.pending_start = false;
         self.reload_on_resume = None;
+        self.sink_source = None;
+        self.reset_output_muted();
         self.restart_pending = None;
         self.clear_resume();
         self.restart_at = None;
@@ -1449,6 +1498,7 @@ impl<S: AudioSink> PlaybackService<S> {
 
     async fn advance_next(&mut self) -> Result<(), PlaybackError> {
         self.clear_resume();
+        self.reset_output_muted();
         if self.offline {
             return self.start_next_cached().await;
         }
@@ -1524,6 +1574,30 @@ impl<S: AudioSink> PlaybackService<S> {
         Ok(())
     }
 
+    /// Silence or restore the audio output without changing the volume.
+    pub fn set_output_muted(&mut self, muted: bool) -> Result<(), PlaybackError> {
+        if self.output_muted == muted {
+            return Ok(());
+        }
+        self.sink
+            .set_output_muted(muted)
+            .map_err(|error| PlaybackError::Sink(error.to_string()))?;
+        self.output_muted = muted;
+        Ok(())
+    }
+
+    /// Clear a held output mute and tell the sink, if it was muted.
+    fn reset_output_muted(&mut self) {
+        if self.output_muted {
+            self.output_muted = false;
+            let _ = self.sink.set_output_muted(false);
+        }
+    }
+
+    pub fn output_muted(&self) -> bool {
+        self.output_muted
+    }
+
     pub fn set_repeat(&mut self, repeat: RepeatMode) {
         self.queue.set_repeat(repeat);
         self.publish_all();
@@ -1540,6 +1614,7 @@ impl<S: AudioSink> PlaybackService<S> {
     }
 
     pub async fn on_track_finished(&mut self) -> Result<(), PlaybackError> {
+        self.reset_output_muted();
         self.record_current_play(true);
         let finished = self.queue.current_track().cloned();
         if let Some(track) = &finished {
@@ -1718,6 +1793,7 @@ impl<S: AudioSink> PlaybackService<S> {
         self.position = self.restart_pending.unwrap_or(Duration::ZERO);
         self.started_at = None;
         self.source_kind = None;
+        self.sink_source = None;
         self.publish_all();
     }
 
@@ -1749,8 +1825,16 @@ impl<S: AudioSink> PlaybackService<S> {
         self.position = Duration::ZERO;
         self.started_at = Some(Instant::now());
         self.source_kind = Some(source_kind);
+        self.sink_source = track
+            .source
+            .as_deref()
+            .cloned()
+            .map(|source| (source, source_kind));
         self.sink
             .set_volume(self.volume)
+            .map_err(|error| PlaybackError::Sink(error.to_string()))?;
+        self.sink
+            .set_output_muted(self.output_muted)
             .map_err(|error| PlaybackError::Sink(error.to_string()))?;
         if track.duration.is_empty()
             && let Some(duration) = self.sink.duration()
@@ -1799,6 +1883,8 @@ impl<S: AudioSink> PlaybackService<S> {
         self.started_at = None;
         self.pending_start = false;
         self.reload_on_resume = None;
+        self.sink_source = None;
+        self.reset_output_muted();
         self.source_kind = None;
         self.events.publish(CoreEvent::Error {
             message: message.clone(),
@@ -1815,6 +1901,8 @@ impl<S: AudioSink> PlaybackService<S> {
         self.started_at = None;
         self.pending_start = false;
         self.reload_on_resume = None;
+        self.sink_source = None;
+        self.reset_output_muted();
         self.source_kind = None;
         self.restart_pending = None;
         self.clear_resume();
@@ -1875,6 +1963,7 @@ mod tests {
         actions: Vec<&'static str>,
         seeks: Vec<Duration>,
         volume: u8,
+        output_muted: bool,
         finished: bool,
         stream_error: bool,
         position: Option<Duration>,
@@ -1929,6 +2018,12 @@ mod tests {
         fn set_volume(&mut self, volume: u8) -> Result<(), Self::Error> {
             self.volume = volume;
             self.actions.push("volume");
+            Ok(())
+        }
+
+        fn set_output_muted(&mut self, muted: bool) -> Result<(), Self::Error> {
+            self.output_muted = muted;
+            self.actions.push(if muted { "mute" } else { "unmute" });
             Ok(())
         }
 
@@ -2161,6 +2256,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn output_mute_keeps_the_logical_volume() {
+        let mut service = service();
+        service.play_playlist(tracks(1)).await.unwrap();
+        service.set_volume(70).unwrap();
+        assert_eq!(service.sink.volume, 70);
+        assert!(!service.sink.output_muted);
+
+        service.set_output_muted(true).unwrap();
+        assert!(service.output_muted());
+        assert!(service.sink.output_muted);
+        assert_eq!(service.snapshot().volume, 70);
+        assert_eq!(service.sink.volume, 70);
+
+        service.set_volume(80).unwrap();
+        assert_eq!(service.snapshot().volume, 80);
+        assert_eq!(service.sink.volume, 80);
+        assert!(service.sink.output_muted);
+
+        service.set_output_muted(false).unwrap();
+        assert!(!service.output_muted());
+        assert!(!service.sink.output_muted);
+        assert_eq!(service.sink.volume, 80);
+    }
+
+    #[tokio::test]
     async fn select_format_keeps_playing_position_and_queue() {
         let mut service = service();
         service
@@ -2220,7 +2340,7 @@ mod tests {
             1,
             "a paused format switch must not start another source"
         );
-        assert!(service.sink.actions.contains(&"stop"));
+        assert!(service.sink.actions.contains(&"pause"));
 
         service.seek(Duration::from_secs(43)).unwrap();
         service.play().await.unwrap();
@@ -2247,13 +2367,46 @@ mod tests {
         assert_eq!(snapshot.status, PlaybackStatus::Paused);
         assert!((snapshot.position_secs - 42.0).abs() < 1.0);
         assert_eq!(service.sink.plays.len(), 1);
-        assert!(service.sink.actions.contains(&"stop"));
+        assert!(service.sink.actions.contains(&"pause"));
 
         service.play().await.unwrap();
         assert_eq!(service.snapshot().status, PlaybackStatus::Playing);
         assert_eq!(service.sink.plays.len(), 2);
         assert!(service.sink.seeks.iter().any(|position| {
             *position >= Duration::from_secs(42) && *position < Duration::from_secs(43)
+        }));
+    }
+
+    #[tokio::test]
+    async fn select_format_reuses_the_paused_audio_sink() {
+        let mut service = service();
+        service
+            .play_playlist(vec![formatted_track()])
+            .await
+            .unwrap();
+        service.seek(Duration::from_secs(42)).unwrap();
+        service
+            .select_format("video-1080p", Some(Duration::from_secs(42)), Some(false))
+            .await
+            .unwrap();
+        assert_eq!(service.snapshot().status, PlaybackStatus::Paused);
+        assert_eq!(service.sink.plays.len(), 1);
+
+        service
+            .select_format("audio", Some(Duration::from_secs(50)), Some(true))
+            .await
+            .unwrap();
+        let snapshot = service.snapshot();
+        assert_eq!(snapshot.status, PlaybackStatus::Playing);
+        assert!((snapshot.position_secs - 50.0).abs() < 1.0);
+        assert_eq!(
+            service.sink.plays.len(),
+            1,
+            "switching back to audio must reuse the paused stream"
+        );
+        assert!(service.sink.actions.contains(&"resume"));
+        assert!(service.sink.seeks.iter().any(|position| {
+            *position >= Duration::from_secs(50) && *position < Duration::from_secs(51)
         }));
     }
 

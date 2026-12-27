@@ -10,7 +10,7 @@
     <span class="muted">Format</span>
     <select
       aria-label="Media format"
-      value={store.selectedFormatId(track) ?? ''}
+      value={store.formatIdForDisplay(track) ?? ''}
       onchange={(event) => void store.selectCurrentFormat(event.currentTarget.value)}
     >
       {#each track.formats ?? [] as format (format.id)}

@@ -14,15 +14,15 @@ use recvrd_api::{
     AuthStatus as ApiAuthStatus, CacheCleanRequest, CacheCleanResult, CacheScope, CacheSizes,
     CreatePlaylistRequest, DownloadStatus, DownloadSummary, ErrorEnvelope, Event, EventKind,
     HistoryEntry as ApiHistoryEntry, LocalPlaylistNameRequest, MovePlaylistTrackRequest, MusicApi,
-    OfflineRequest, OkResponse, OpmlImportRequest, OpmlImportResult, OpmlImportSkipped,
-    PlayFormatRequest, PlayNextRequest, PlayPlaylistRequest, PlayTrackRequest, PlaybackModeRequest,
-    PlaybackSnapshot as ApiPlaybackSnapshot, PlaybackState, Playlist, PlaylistDetail,
-    PlaylistEditError, PlaylistLink, ProviderInfo, Queue as ApiQueue, QueueItem as ApiQueueItem,
-    QueuePosition, QueueRequest, RemoveLocalPlaylistTrackRequest, RemovePlaylistTracksRequest,
-    RemoveQueueRequest, ReorderLocalPlaylistTrackRequest, ReorderQueueRequest,
-    RepeatMode as ApiRepeatMode, RepeatRequest, RetryDownloadRequest, RssFeed, SearchResults,
-    SeekRequest, SetTrackLikeRequest, ShuffleRequest, Status, TidalLoginStatus, Track,
-    TrackAudioStats, TrackDetail, TrackFileStats, TrackHistoryStats, TrackPlaybackStats,
+    MuteRequest, OfflineRequest, OkResponse, OpmlImportRequest, OpmlImportResult,
+    OpmlImportSkipped, PlayFormatRequest, PlayNextRequest, PlayPlaylistRequest, PlayTrackRequest,
+    PlaybackModeRequest, PlaybackSnapshot as ApiPlaybackSnapshot, PlaybackState, Playlist,
+    PlaylistDetail, PlaylistEditError, PlaylistLink, ProviderInfo, Queue as ApiQueue,
+    QueueItem as ApiQueueItem, QueuePosition, QueueRequest, RemoveLocalPlaylistTrackRequest,
+    RemovePlaylistTracksRequest, RemoveQueueRequest, ReorderLocalPlaylistTrackRequest,
+    ReorderQueueRequest, RepeatMode as ApiRepeatMode, RepeatRequest, RetryDownloadRequest, RssFeed,
+    SearchResults, SeekRequest, SetTrackLikeRequest, ShuffleRequest, Status, TidalLoginStatus,
+    Track, TrackAudioStats, TrackDetail, TrackFileStats, TrackHistoryStats, TrackPlaybackStats,
     TrackStats, UpdatePlaylistRequest, VisualizerFrame, VolumeRequest,
 };
 use recvrd_core::{
@@ -331,6 +331,7 @@ pub fn router<S: AudioSink + Send + 'static>(state: AppState<S>) -> Router {
         .route("/api/queue/add", post(queue_add))
         .route("/api/pause", post(pause))
         .route("/api/resume", post(resume))
+        .route("/api/mute", post(mute_output))
         .route("/api/next", post(next))
         .route("/api/previous", post(previous))
         .route("/api/volume", post(volume))
@@ -2344,6 +2345,21 @@ async fn queue_add<S: AudioSink + Send + 'static>(
     Ok(Json(api_queue(&playback.queue_snapshot())))
 }
 
+async fn mute_output<S: AudioSink + Send + 'static>(
+    State(state): State<AppState<S>>,
+    Json(request): Json<MuteRequest>,
+) -> Result<Json<Status>, ApiFailure> {
+    let mut playback = state.playback.lock().await;
+    playback
+        .set_output_muted(request.muted)
+        .map_err(playback_failure)?;
+    Ok(Json(status_from_parts(
+        &state,
+        &playback.snapshot(),
+        &playback.queue_snapshot(),
+    )))
+}
+
 async fn pause<S: AudioSink + Send + 'static>(
     State(state): State<AppState<S>>,
 ) -> Result<Json<Status>, ApiFailure> {
@@ -3131,6 +3147,9 @@ mod tests {
             Ok(())
         }
         fn set_volume(&mut self, _volume: u8) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        fn set_output_muted(&mut self, _muted: bool) -> Result<(), Self::Error> {
             Ok(())
         }
     }
@@ -5547,6 +5566,34 @@ mod tests {
         assert_eq!(prepared["playback"]["current"]["source"]["kind"], "video");
         assert_eq!(prepared["playback"]["position_secs"], 0.0);
         assert!(downloads.queued.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn mute_output_route_keeps_playback_and_volume() {
+        let (base, server) = start_server(test_state()).await;
+        let client = reqwest::Client::new();
+        client
+            .post(format!("{base}/api/play/track"))
+            .json(&PlayTrackRequest {
+                track: track("dQw4w9WgXcQ"),
+                play: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        for muted in [true, false] {
+            let response = client
+                .post(format!("{base}/api/mute"))
+                .json(&MuteRequest { muted })
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            let status: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(status["playback"]["state"], "playing");
+            assert_eq!(status["playback"]["volume"], 50);
+        }
         server.abort();
     }
 

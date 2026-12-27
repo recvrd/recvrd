@@ -209,16 +209,20 @@ offline mode, it also skips uncached remote tracks. Each track uses its provider
 playback mode.
 
 Audio formats play through the daemon audio output. The web UI renders video
-formats in a video element with their own audio and picture. The daemon pauses
-at the current position while video plays. `POST /api/play/format` switches
-the current track to one of its formats in place and keeps the queue and
-position. When video closes, the daemon starts the audio format at the same
-position. `GET /api/tracks/{provider}/{track_id}/media` serves a cached file
-with HTTP Range support or redirects to the remote source. The media route is
-the base for video playback, live TV streams and HDHomeRun DVR files. A track
-format has a stable ID, a label, a source, a media kind and optional quality
-fields. The daemon keeps queue, history and audio state. The browser owns
-video rendering and video audio playback.
+formats in a video element with their own audio and picture. While video
+plays, the daemon audio keeps running on the same clock with its output muted.
+`POST /api/mute` silences or restores the daemon output without changing the
+logical volume. The Linux output applies volume and mute in its PipeWire
+callback with small buffers, so the ring buffer stays live and the change
+takes effect within one buffer. Closing video unmutes the running daemon
+audio. `POST
+/api/play/format` switches the current track to one of its formats in place
+and keeps the queue and position. `GET /api/tracks/{provider}/{track_id}/media`
+serves a cached file with HTTP Range support or redirects to the remote
+source. The media route is the base for video playback, live TV streams and
+HDHomeRun DVR files. A track format has a stable ID, a label, a source, a
+media kind and optional quality fields. The daemon keeps queue, history and
+audio state. The browser owns video rendering and video audio playback.
 
 Offline mode changes queue behavior. While it is on, the service only starts
 cached tracks. It skips an uncached track like a failed download. When the mode

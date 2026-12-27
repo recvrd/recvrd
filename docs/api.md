@@ -123,6 +123,7 @@ configured provider.
 | POST | `/api/play/format` | Switch the current track format in place (`{format_id}`) |
 | POST | `/api/pause` | Pause (idempotent) |
 | POST | `/api/resume` | Resume or start the current track (idempotent) |
+| POST | `/api/mute` | Silence or restore daemon audio output (`{muted}`) |
 | POST | `/api/next` | Next track, respecting repeat/shuffle |
 | POST | `/api/previous` | Previous track, respecting repeat/shuffle |
 | POST | `/api/volume` | Set volume 0–100 (clamped) |
@@ -455,9 +456,10 @@ and paused at the start for client video playback.
 
 Audio formats use the daemon audio path. The web UI renders video formats in a
 video element. The video element plays the format audio and picture together.
-The web UI keeps the daemon paused at the same position and starts the audio
-format there when video playback ends or the dialog closes. The same format
-model serves live TV and DVR files.
+The web UI mutes the daemon output with `POST /api/mute` while the daemon
+keeps playing the audio format on the same clock. Closing video unmutes the
+daemon at the current position. The same format model serves live TV and DVR
+files.
 
 A playlist response can carry `links` when another configured provider has the
 same feed. The daemon matches normalized feed URLs. The match ignores URL

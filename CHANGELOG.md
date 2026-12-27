@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Keep daemon audio running on the same clock while video plays and mute the
+  daemon output instead of switching sources. Switching between audio and
+  video formats no longer pauses or repeats playback. Keep the saved position
+  current during video playback and return to the full player after closing a
+  video.
+- Use low-latency PipeWire output buffers and apply volume and output mute in
+  the output callback, so mute, unmute and volume changes are prompt and never
+  drop buffered audio.
+
 ## 0.9.0 — 2026-12-26
 
 ### Added
