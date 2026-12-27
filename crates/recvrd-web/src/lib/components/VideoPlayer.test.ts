@@ -134,8 +134,9 @@ describe('VideoPlayer', () => {
     await store.finishVideoHandoff(42);
     await tick();
     expect(store.videoPreparing).toBe(false);
-    expect(video.muted).toBe(false);
+    expect(video.muted).toBe(true);
+    expect(video.volume).toBe(0);
     expect(video.controls).toBe(true);
-    expect(api.muteOutput).toHaveBeenCalledWith(true);
+    expect(api.muteOutput).not.toHaveBeenCalled();
   });
 });

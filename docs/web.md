@@ -128,28 +128,23 @@ through `POST /api/play/format`. Playback keeps its queue and position, so
 the track does not restart.
 
 The video dialog uses native video controls and the media route
-`GET /api/tracks/{provider}/{track_id}/media?format=...`. While the video
-buffers, it plays muted at the daemon position, corrects small drift by seeking
-or briefly changing its muted playback rate, and the daemon audio continues.
-When the video is ready, the daemon mutes its output and the video audio takes
-over at the same clock position. The daemon audio keeps running on the audio
-format, so its position stays in step with the video and the saved position
-keeps advancing. The video element plays the format picture and audio
-together, so they stay in sync. It starts at the current playback position.
-The video volume follows the daemon volume. A cached file plays with Range
-seeks. A remote format redirects to its source. The web UI queues a cache
-download when the provider mode is *Download* or *Stream + cache* and the user
-is online. The video dialog shows a clear error when playback fails.
+`GET /api/tracks/{provider}/{track_id}/media?format=...`. For a track with a
+separate audio format, the dialog renders the video picture muted while the
+daemon keeps playing the audio format on the same clock. While the picture
+buffers it is aligned to the daemon position, correcting drift with muted
+seeks or brief muted rate changes. The saved position keeps advancing with
+the daemon audio. A cached file plays with Range seeks. A remote format
+redirects to its source. The web UI queues a cache download when the provider
+mode is *Download* or *Stream + cache* and the user is online. The video
+dialog shows a clear error when playback fails.
 
-Closing the dialog unmutes the daemon audio and hides the video. The audio
-source is already playing, so the handoff has no pause or seek. Both the daemon
-output and the video element fade briefly at the handoff so switching does not
-click. Selecting an
-audio format does the same. Native video play, pause and seek controls update
-the daemon transport while the daemon output is muted. Closing the dialog
-returns to the full player when it was open before the video. When a video
-ends, the web UI advances to the next track. Playback moving to another track
-closes the dialog. The daemon keeps the queue, history and audio state.
+Closing the dialog hides the video; the daemon audio never stops or switches
+sources, so there is no audible handoff. Selecting an audio format does the
+same. Native video play, pause and seek controls update the daemon transport.
+Closing the dialog returns to the full player when it was open before the
+video. When a video ends, the web UI advances to the next track. Playback
+moving to another track closes the dialog. A video-only track plays its own
+audio. The daemon keeps the queue, history and audio state.
 
 With the TIDAL provider configured, it appears last in the selector. A
 banner offers the device login. It shows the verification link and code

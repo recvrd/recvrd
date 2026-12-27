@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tick } from 'svelte';
-import type { Status } from '@api/Status';
 import type { TidalLoginStatus } from '@api/TidalLoginStatus';
 import { ApiError } from './api';
 import {
@@ -1989,14 +1988,14 @@ describe('AppStore', () => {
     expect(api.cacheMedia).toHaveBeenCalledWith('rss', 'v1', 'video-1080p');
 
     await store.finishVideoHandoff(0);
-    expect(api.muteOutput).toHaveBeenCalledWith(true);
+    expect(api.muteOutput).not.toHaveBeenCalled();
     expect(store.videoPreparing).toBe(false);
     expect(store.formatIdForDisplay(track)).toBe('video-1080p');
 
     await store.closeVideo();
     expect(store.videoOpen).toBe(false);
     expect(store.videoUrl).toBeNull();
-    expect(api.muteOutput).toHaveBeenLastCalledWith(false);
+    expect(api.muteOutput).not.toHaveBeenCalled();
     expect(api.selectFormat).not.toHaveBeenCalled();
     store.dispose();
   });
@@ -2058,7 +2057,7 @@ describe('AppStore', () => {
     expect(store.status?.playback.position_secs).toBe(42);
 
     await store.finishVideoHandoff(43);
-    expect(api.muteOutput).toHaveBeenCalledWith(true);
+    expect(api.muteOutput).not.toHaveBeenCalled();
     expect(store.videoPreparing).toBe(false);
     expect(store.formatIdForDisplay(track)).toBe('video-1080p');
     expect(store.currentTrack?.source?.kind).toBe('audio');
@@ -2066,7 +2065,7 @@ describe('AppStore', () => {
 
     store.updateVideoState(55, true);
     await store.selectCurrentFormat('audio');
-    expect(api.muteOutput).toHaveBeenLastCalledWith(false);
+    expect(api.muteOutput).not.toHaveBeenCalled();
     expect(store.videoOpen).toBe(false);
     expect(store.currentTrack?.source?.kind).toBe('audio');
     expect(api.selectFormat).not.toHaveBeenCalled();
@@ -2095,7 +2094,7 @@ describe('AppStore', () => {
     await store.closeVideo();
     expect(store.videoOpen).toBe(false);
     expect(api.pause).toHaveBeenCalled();
-    expect(api.muteOutput).toHaveBeenLastCalledWith(false);
+    expect(api.muteOutput).not.toHaveBeenCalled();
     expect(store.status?.playback.state).toBe('paused');
     expect(store.currentTrack?.source?.kind).toBe('audio');
     expect(api.selectFormat).not.toHaveBeenCalled();
@@ -2103,7 +2102,7 @@ describe('AppStore', () => {
     store.dispose();
   });
 
-  it('keeps the video muted until the daemon output is muted', async () => {
+  it('opens video without muting the daemon audio', async () => {
     const track = makeFormattedTrack('v1');
     const initial = makeStatus({
       playback: {
@@ -2114,22 +2113,16 @@ describe('AppStore', () => {
       },
     });
     const api = makeApi({}, makeQueue([track]), initial);
-    const pending = deferred<Status>();
-    api.muteOutput = vi.fn(() => pending.promise);
     const store = new AppStore(api);
     store.status = initial;
     store.queue = makeQueue([track]);
 
     await store.selectCurrentFormat('video-1080p');
-    const handoff = store.finishVideoHandoff(10);
-    expect(store.videoPreparing).toBe(true);
-    expect(store.videoSwitching).toBe(true);
-
-    pending.resolve(initial);
-    await handoff;
+    await store.finishVideoHandoff(10);
     expect(store.videoPreparing).toBe(false);
     expect(store.videoSwitching).toBe(false);
     expect(store.status?.playback.state).toBe('playing');
+    expect(api.muteOutput).not.toHaveBeenCalled();
     store.dispose();
   });
 
@@ -2164,7 +2157,7 @@ describe('AppStore', () => {
     store.dispose();
   });
 
-  it('fades the video audio out before closing it', async () => {
+  it('closes video without touching the daemon audio', async () => {
     const track = makeFormattedTrack('v1');
     const initial = makeStatus({
       playback: {
@@ -2179,7 +2172,7 @@ describe('AppStore', () => {
     store.status = initial;
     store.queue = makeQueue([track]);
     const element = {
-      volume: 0.5,
+      volume: 0,
       paused: false,
       ended: false,
     } as unknown as HTMLVideoElement;
@@ -2187,15 +2180,13 @@ describe('AppStore', () => {
 
     await store.selectCurrentFormat('video-1080p');
     await store.finishVideoHandoff(10);
-    element.volume = 0.5;
-    const closing = store.closeVideo();
-    await Promise.resolve();
-    await vi.advanceTimersByTimeAsync(60);
-    await closing;
+    await store.closeVideo();
 
     expect(store.videoOpen).toBe(false);
-    expect(element.volume).toBe(0);
-    expect(api.muteOutput).toHaveBeenLastCalledWith(false);
+    expect(store.status?.playback.state).toBe('playing');
+    expect(api.muteOutput).not.toHaveBeenCalled();
+    expect(api.pause).not.toHaveBeenCalled();
+    expect(api.resume).not.toHaveBeenCalled();
     store.dispose();
   });
 

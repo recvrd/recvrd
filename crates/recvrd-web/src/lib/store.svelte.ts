@@ -138,10 +138,6 @@ interface TrackLikeState {
 const DEFAULT_TOAST_TTL = 6000;
 const DEFAULT_SEARCH_DEBOUNCE = 250;
 
-/// Fade the video element down before removing it while the daemon audio
-/// fades back in, so closing video does not click.
-const VIDEO_AUDIO_FADE_MS = 24;
-const VIDEO_AUDIO_FADE_STEP_MS = 4;
 
 /// How often the playback watchdog checks for stalled events.
 const PLAYBACK_WATCH_INTERVAL_MS = 1000;
@@ -244,6 +240,9 @@ export class AppStore {
   videoPositionSecs = $state(0);
   videoPlaying = $state(false);
   videoPreparing = $state(false);
+  /// True when the daemon keeps playing the audio while the video picture
+  /// is rendered muted. Direct video-only playback uses the video audio.
+  videoUsesDaemonAudio = $state(false);
   videoSwitching = $state(false);
   podcastFormat = $state<MediaKind>('audio');
   geekStatsOpen = $state(false);
@@ -282,7 +281,6 @@ export class AppStore {
   private videoReturning = false;
   private videoElement: HTMLVideoElement | null = null;
   private fullPlayerBeforeVideo = false;
-  private audioMutedForVideo = false;
 
   constructor(api: RecvrdApi = createApi(), options: StoreOptions = {}) {
     this.api = api;
@@ -1362,10 +1360,6 @@ export class AppStore {
     return this.selectedFormatId(track);
   }
 
-  get isVideoReturning(): boolean {
-    return this.videoReturning;
-  }
-
   attachVideoElement(element: HTMLVideoElement | null): void {
     this.videoElement = element;
   }
@@ -1481,7 +1475,7 @@ export class AppStore {
     this.fullPlayerOpen = false;
     this.videoPreparing = true;
     this.videoSwitching = false;
-    this.audioMutedForVideo = false;
+    this.videoUsesDaemonAudio = true;
     this.videoPositionSecs = this.status?.playback.position_secs ?? 0;
     this.videoPlaying = this.status?.playback.state === 'playing';
     this.cacheVideoMedia(track, format);
@@ -1502,7 +1496,7 @@ export class AppStore {
     this.videoOpen = true;
     this.videoPreparing = false;
     this.videoSwitching = false;
-    this.audioMutedForVideo = false;
+    this.videoUsesDaemonAudio = false;
     this.fullPlayerBeforeVideo =
       this.fullPlayerBeforeVideo || this.fullPlayerOpen;
     this.fullPlayerOpen = false;
@@ -1520,73 +1514,24 @@ export class AppStore {
     this.videoFormat = null;
     this.videoPreparing = false;
     this.videoSwitching = false;
-    this.audioMutedForVideo = false;
+    this.videoUsesDaemonAudio = false;
     if (this.fullPlayerBeforeVideo) {
       this.fullPlayerOpen = true;
       this.fullPlayerBeforeVideo = false;
     }
   }
 
-  /// Swap audio playback to the prepared video element once it is
-  /// synchronized with the daemon audio. The daemon audio stays on the
-  /// same clock but becomes silent while the video audio plays.
+  /// Mark the preview ready once the muted video frame is aligned with
+  /// the daemon audio. The daemon keeps playing its own audio, so there is
+  /// no second audio source to mix or fade.
   async finishVideoHandoff(position: number): Promise<void> {
     if (!this.videoOpen || !this.videoPreparing || this.videoSwitching) return;
-    const track = this.videoTrack;
-    const format = this.videoFormat;
-    if (!track || !format) return;
-    const shouldPlay = this.currentVideoPlaying();
+    if (!this.videoTrack || !this.videoFormat) return;
     this.videoSwitching = true;
-    this.videoPlaying = shouldPlay;
+    this.videoPlaying = this.currentVideoPlaying();
     this.videoPositionSecs = position;
-    try {
-      const status = await this.api.muteOutput(true);
-      if (
-        !this.videoOpen ||
-        this.videoFormat?.id !== format.id ||
-        this.videoTrack?.provider !== track.provider ||
-        this.videoTrack?.track_id !== track.track_id
-      ) {
-        void this.api.muteOutput(false).catch(() => {});
-        return;
-      }
-      this.audioMutedForVideo = true;
-      this.applyStatus(status);
-      this.videoPlaying = shouldPlay;
-      this.videoPreparing = false;
-    } catch (error) {
-      this.report(error);
-      void this.api.muteOutput(false).catch(() => {});
-      this.hideVideo();
-    } finally {
-      this.videoSwitching = false;
-    }
-  }
-
-  private async fadeVideoAudioOut(): Promise<void> {
-    const element = this.videoElement;
-    if (!element || element.paused || element.ended) return;
-    let current = 0;
-    try {
-      current = Number.isFinite(element.volume) ? element.volume : 0;
-    } catch {
-      return;
-    }
-    if (current <= 0) return;
-    const steps = Math.max(
-      1,
-      Math.round(VIDEO_AUDIO_FADE_MS / VIDEO_AUDIO_FADE_STEP_MS),
-    );
-    const delay = VIDEO_AUDIO_FADE_MS / steps;
-    const timeout = this.options.setTimeoutFn ?? setTimeout;
-    for (let step = 1; step <= steps; step += 1) {
-      try {
-        element.volume = Math.max(0, current * (1 - step / steps));
-      } catch {
-        return;
-      }
-      await new Promise<void>((resolve) => timeout(resolve, delay));
-    }
+    this.videoPreparing = false;
+    this.videoSwitching = false;
   }
 
   private async returnToAudio(
@@ -1596,38 +1541,27 @@ export class AppStore {
   ): Promise<void> {
     if (this.videoReturning || this.videoSwitching) return;
     this.videoReturning = true;
-    const videoAudible =
-      this.audioMutedForVideo &&
-      this.videoElement !== null &&
-      !this.videoElement.paused &&
-      !this.videoElement.ended;
     try {
       const track = this.currentTrack;
       const selected = track ? this.selectedFormatId(track) : null;
-      let status: Status;
+      let status: Status | null = null;
       if (this.currentIsVideo) {
         status = await this.api.selectFormat(formatId, {
           position_secs: position,
           play: playing,
         });
       } else if (selected && selected !== formatId) {
-        await this.api.muteOutput(false);
         status = await this.api.selectFormat(formatId, {
           position_secs: position,
           play: playing,
         });
-      } else {
-        if (playing && this.status?.playback.state !== 'playing') {
-          await this.api.resume();
-        } else if (!playing && this.status?.playback.state === 'playing') {
-          await this.api.pause();
-        }
-        status = await this.api.muteOutput(false);
+      } else if (playing && this.status?.playback.state !== 'playing') {
+        status = await this.api.resume();
+      } else if (!playing && this.status?.playback.state === 'playing') {
+        status = await this.api.pause();
       }
-      this.audioMutedForVideo = false;
-      if (videoAudible) await this.fadeVideoAudioOut();
       this.hideVideo();
-      this.applyStatus(status);
+      if (status) this.applyStatus(status);
       await this.refreshQueue();
     } catch (error) {
       this.report(error);
@@ -1665,8 +1599,7 @@ export class AppStore {
       this.videoPreparing ||
       this.videoSwitching ||
       this.videoReturning ||
-      this.currentIsVideo ||
-      !this.audioMutedForVideo
+      this.currentIsVideo
     ) {
       return;
     }
@@ -1687,22 +1620,13 @@ export class AppStore {
     if (!format) return;
     const position = this.currentVideoPosition();
     const playing = this.currentVideoPlaying();
-    try {
-      if (this.audioMutedForVideo) {
-        const status = await this.api.muteOutput(false);
-        this.audioMutedForVideo = false;
-        this.applyStatus(status);
-      }
-      this.videoTrack = track;
-      this.videoFormat = format;
-      this.videoPreparing = true;
-      this.videoSwitching = false;
-      this.videoPositionSecs = position;
-      this.videoPlaying = playing;
-      this.cacheVideoMedia(track, format);
-    } catch (error) {
-      this.report(error);
-    }
+    this.videoTrack = track;
+    this.videoFormat = format;
+    this.videoPreparing = true;
+    this.videoSwitching = false;
+    this.videoPositionSecs = position;
+    this.videoPlaying = playing;
+    this.cacheVideoMedia(track, format);
   }
 
   async closeVideo(): Promise<void> {
@@ -1756,7 +1680,6 @@ export class AppStore {
     this.hideVideo();
     void (async () => {
       try {
-        this.applyStatus(await this.api.muteOutput(false));
         const after = this.currentTrack;
         if (
           after &&

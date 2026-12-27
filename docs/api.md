@@ -455,11 +455,11 @@ offline mode, an uncached format returns `409` with code
 and paused at the start for client video playback.
 
 Audio formats use the daemon audio path. The web UI renders video formats in a
-video element. The video element plays the format audio and picture together.
-The web UI mutes the daemon output with `POST /api/mute` while the daemon
-keeps playing the audio format on the same clock. Closing video unmutes the
-daemon at the current position. The same format model serves live TV and DVR
-files.
+video element. For tracks with a separate audio format, the video picture
+plays muted while the daemon keeps playing the audio format on the same clock.
+Video-only tracks play the video element's audio. `POST /api/mute` can silence
+or restore the daemon output without changing the logical volume. The same
+format model serves live TV and DVR files.
 
 A playlist response can carry `links` when another configured provider has the
 same feed. The daemon matches normalized feed URLs. The match ignores URL

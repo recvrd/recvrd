@@ -4,15 +4,16 @@
 
 ### Fixed
 
-- Keep daemon audio running on the same clock while video plays and mute the
-  daemon output instead of switching sources. Switching between audio and
-  video formats no longer pauses or repeats playback. Keep the saved position
-  current during video playback and return to the full player after closing a
-  video.
+- Keep the daemon audio playing continuously while the video dialog shows a
+  muted picture aligned to it. Opening and closing video no longer switches
+  the audible stream, pauses playback or repeats audio. Keep the saved
+  position current during video playback and return to the full player after
+  closing a video.
 - Use low-latency PipeWire output buffers and apply volume and output mute in
-  the output callback, so mute, unmute and volume changes are prompt and never
-  drop buffered audio. Fade the daemon output and video element during the
-  handoff so switching does not click.
+  the output callback, with short fades so volume and `POST /api/mute` changes
+  are prompt and do not click or drop buffered audio.
+- Toggle playback with Space in the full player even when a range control or
+  transport button has focus.
 
 ## 0.9.0 — 2026-12-26
 

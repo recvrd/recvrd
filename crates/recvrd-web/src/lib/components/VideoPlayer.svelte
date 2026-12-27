@@ -20,10 +20,6 @@
   /// First quality guess for how long a remote Range seek takes. Later
   /// seeks learn the real duration from the seeked event.
   const INITIAL_SEEK_SECS = 0.15;
-  /// Fade the video audio in when the daemon output fades out.
-  const VIDEO_FADE_MS = 16;
-  const VIDEO_FADE_STEP_MS = 4;
-
   let basePosition = 0;
   let baseAt = 0;
   let baseState: PlaybackSnapshot['state'] = 'stopped';
@@ -33,9 +29,6 @@
   let seekPending = false;
   let seekStartedAt = 0;
   let seekEstimateSecs = INITIAL_SEEK_SECS;
-  let fadeTimer: ReturnType<typeof setTimeout> | null = null;
-  let fadedElement: HTMLVideoElement | null = null;
-  let warmedElement: HTMLVideoElement | null = null;
 
   function notePlayback(
     playback: PlaybackSnapshot,
@@ -57,50 +50,34 @@
     return basePosition;
   }
 
-  function setMuted(element: HTMLVideoElement, muted: boolean): void {
+  /// The video dialog renders the picture while the daemon keeps the
+  /// audio stream. Keeping the element silent avoids a second audio source
+  /// and lets video alignment seek without touching playback.
+  function silenceVideo(element: HTMLVideoElement): void {
     try {
-      element.muted = muted;
+      element.volume = 0;
+      element.muted = true;
     } catch {
       // Ignore media property errors.
     }
   }
 
-  function setVolume(element: HTMLVideoElement, volume: number): void {
+  function syncVideoAudio(element: HTMLVideoElement): void {
+    if (store.videoUsesDaemonAudio) {
+      silenceVideo(element);
+      return;
+    }
     try {
-      element.volume = Math.max(0, Math.min(1, volume));
+      element.volume = Math.max(0, Math.min(1, store.volume / 100));
+      element.muted = false;
     } catch {
       // Ignore media property errors.
     }
   }
 
-  function cancelFade(): void {
-    if (fadeTimer !== null) {
-      clearTimeout(fadeTimer);
-      fadeTimer = null;
-    }
-  }
-
-  function fadeInVideoAudio(element: HTMLVideoElement): void {
-    cancelFade();
-    setVolume(element, 0);
-    setMuted(element, false);
-    const steps = Math.max(
-      1,
-      Math.round(VIDEO_FADE_MS / VIDEO_FADE_STEP_MS),
-    );
-    let step = 0;
-    const tick = () => {
-      fadeTimer = null;
-      if (store.isVideoReturning || store.videoPreparing || !store.videoOpen) {
-        return;
-      }
-      step += 1;
-      const target = Math.max(0, Math.min(1, store.volume / 100));
-      setVolume(element, target * (step / steps));
-      if (step >= steps) return;
-      fadeTimer = setTimeout(tick, VIDEO_FADE_STEP_MS);
-    };
-    fadeTimer = setTimeout(tick, VIDEO_FADE_STEP_MS);
+  function handleVolumeChange(): void {
+    const element = video;
+    if (element && store.videoUsesDaemonAudio) silenceVideo(element);
   }
 
   function setRate(element: HTMLVideoElement, rate: number): void {
@@ -179,9 +156,7 @@
     playback: PlaybackSnapshot,
   ): void {
     notePlayback(playback);
-    if (warmedElement !== element) {
-      setMuted(element, true);
-    }
+    silenceVideo(element);
     if (element.readyState < 1) {
       setRate(element, 1);
       return;
@@ -191,18 +166,6 @@
       if (element.paused && !element.ended) attemptPlay(element);
     } else if (!element.paused) {
       attemptPause(element);
-    }
-    if (
-      warmedElement !== element &&
-      element.readyState >= 3 &&
-      !element.paused &&
-      !element.ended
-    ) {
-      // Start the video audio pipeline silently so the handoff does not
-      // wait for the browser to spin it up.
-      setVolume(element, 0);
-      setMuted(element, false);
-      warmedElement = element;
     }
     if (element.seeking || seekPending) {
       stableSince = null;
@@ -251,17 +214,11 @@
     if (!element) return;
     error = null;
     stableSince = null;
-    try {
-      element.volume = Math.max(0, Math.min(1, store.volume / 100));
-    } catch {
-      // jsdom does not implement the media volume property.
-    }
+    syncVideoAudio(element);
     if (store.videoPreparing) {
       const playback = store.status?.playback;
       if (!playback) return;
       notePlayback(playback);
-      setVolume(element, 0);
-      setMuted(element, true);
       setRate(element, 1);
       const target = targetPosition(playback);
       if (playback.state === 'playing') {
@@ -347,30 +304,14 @@
     seekPending = false;
     seekStartedAt = 0;
     seekEstimateSecs = INITIAL_SEEK_SECS;
-    cancelFade();
-    fadedElement = null;
-    warmedElement = null;
   });
 
   $effect(() => {
     const element = video;
     if (!element) return;
-    const preparing = store.videoPreparing;
-    const volume = Math.max(0, Math.min(1, store.volume / 100));
-    if (preparing) {
-      cancelFade();
-      fadedElement = null;
-      setVolume(element, 0);
-      if (warmedElement !== element) setMuted(element, true);
-      return;
-    }
+    syncVideoAudio(element);
+    if (store.videoPreparing) return;
     setRate(element, 1);
-    if (fadedElement !== element) {
-      fadedElement = element;
-      fadeInVideoAudio(element);
-    } else if (fadeTimer === null) {
-      setVolume(element, volume);
-    }
     if (
       store.videoPlaying &&
       element.readyState >= 1 &&
@@ -380,8 +321,6 @@
       attemptPlay(element);
     }
   });
-
-  $effect(() => () => cancelFade());
 
   $effect(() => {
     const playback = store.status?.playback;
@@ -456,6 +395,7 @@
         onpause={handlePause}
         onseeking={handleSeeking}
         onseeked={handleSeeked}
+        onvolumechange={handleVolumeChange}
         onended={handleEnded}
         onplaying={() => (error = null)}
         onerror={() =>
