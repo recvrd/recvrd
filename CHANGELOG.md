@@ -6,9 +6,9 @@
 
 - Keep the daemon audio playing continuously while the video dialog shows a
   muted picture aligned to it. Opening and closing video no longer switches
-  the audible stream, pauses playback or repeats audio. Keep the saved
-  position current during video playback and return to the full player after
-  closing a video.
+  the audible stream, pauses playback or repeats audio. Keep the picture
+  aligned to the daemon clock during playback, compensate codec priming and
+  return to the full player after closing a video.
 - Use low-latency PipeWire output buffers and apply volume and output mute in
   the output callback, with short fades so volume and `POST /api/mute` changes
   are prompt and do not click or drop buffered audio.

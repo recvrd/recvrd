@@ -20,6 +20,13 @@
   /// First quality guess for how long a remote Range seek takes. Later
   /// seeks learn the real duration from the seeked event.
   const INITIAL_SEEK_SECS = 0.15;
+  /// MP3 audio decoders and MP4/AAC video decoders prime differently, so
+  /// align the picture slightly ahead of the daemon clock. This also covers
+  /// the output and display pipeline latency.
+  const VIDEO_SYNC_LEAD_SECS = 0.045;
+  /// Correct picture drift silently once it becomes visible. The daemon
+  /// audio is never touched.
+  const PLAYING_DRIFT_SECS = 0.1;
   let basePosition = 0;
   let baseAt = 0;
   let baseState: PlaybackSnapshot['state'] = 'stopped';
@@ -29,6 +36,7 @@
   let seekPending = false;
   let seekStartedAt = 0;
   let seekEstimateSecs = INITIAL_SEEK_SECS;
+  let suppressVideoSeekSync = false;
 
   function notePlayback(
     playback: PlaybackSnapshot,
@@ -48,6 +56,13 @@
       return basePosition + (Date.now() - baseAt) / 1000;
     }
     return basePosition;
+  }
+
+  function syncTarget(playback: PlaybackSnapshot): number {
+    return (
+      targetPosition(playback) +
+      (store.videoUsesDaemonAudio ? VIDEO_SYNC_LEAD_SECS : 0)
+    );
   }
 
   /// The video dialog renders the picture while the daemon keeps the
@@ -171,7 +186,7 @@
       stableSince = null;
       return;
     }
-    const target = targetPosition(playback);
+    const target = syncTarget(playback);
     if (!Number.isFinite(target) || target < 0) return;
     const current = Number.isFinite(element.currentTime) ? element.currentTime : 0;
     if (!playing) {
@@ -209,6 +224,28 @@
     setRate(element, 1 + adjust);
   }
 
+  function syncPlayingVideo(
+    element: HTMLVideoElement,
+    playback: PlaybackSnapshot,
+  ): void {
+    notePlayback(playback);
+    if (!store.videoUsesDaemonAudio || store.currentIsVideo) return;
+    if (element.seeking || seekPending) return;
+    if (playback.state !== 'playing') return;
+    if (element.paused || element.ended || element.readyState < 3) return;
+    const target = syncTarget(playback);
+    if (!Number.isFinite(target) || target < 0) return;
+    const current = Number.isFinite(element.currentTime) ? element.currentTime : 0;
+    if (Math.abs(target - current) > PLAYING_DRIFT_SECS) {
+      suppressVideoSeekSync = true;
+      // The remote seek takes a moment while the video clock is frozen.
+      // Aim slightly ahead so the picture catches up when the seek lands.
+      seekToPosition(element, target + seekEstimateSecs);
+    } else {
+      setRate(element, 1);
+    }
+  }
+
   function handleLoadedMetadata(): void {
     const element = video;
     if (!element) return;
@@ -220,7 +257,7 @@
       if (!playback) return;
       notePlayback(playback);
       setRate(element, 1);
-      const target = targetPosition(playback);
+      const target = syncTarget(playback);
       if (playback.state === 'playing') {
         seekToPosition(element, target + seekEstimateSecs);
         attemptPlay(element);
@@ -266,8 +303,15 @@
     reportState();
     const element = video;
     if (!element) return;
+    if (suppressVideoSeekSync) {
+      suppressVideoSeekSync = false;
+      return;
+    }
     if (!store.videoPreparing && !element.seeking) {
-      void store.syncVideoSeek(element.currentTime);
+      const position = store.videoUsesDaemonAudio
+        ? Math.max(0, element.currentTime - VIDEO_SYNC_LEAD_SECS)
+        : element.currentTime;
+      void store.syncVideoSeek(position);
     }
   }
 
@@ -277,7 +321,7 @@
     if (store.videoPreparing) {
       const playback = store.status?.playback;
       if (playback) {
-        const target = targetPosition(playback);
+        const target = syncTarget(playback);
         setRate(element, 1);
         seekToPosition(
           element,
@@ -304,6 +348,7 @@
     seekPending = false;
     seekStartedAt = 0;
     seekEstimateSecs = INITIAL_SEEK_SECS;
+    suppressVideoSeekSync = false;
   });
 
   $effect(() => {
@@ -330,6 +375,12 @@
     notePlayback(playback);
     if (store.videoPreparing && !store.videoSwitching) {
       syncPreparing(element, playback);
+    } else if (
+      !store.videoSwitching &&
+      store.videoUsesDaemonAudio &&
+      !store.currentIsVideo
+    ) {
+      syncPlayingVideo(element, playback);
     }
   });
 
@@ -337,16 +388,14 @@
     const timer = setInterval(() => {
       const element = video;
       const playback = store.status?.playback;
-      if (
-        !element ||
-        !playback ||
-        !store.videoOpen ||
-        !store.videoPreparing ||
-        store.videoSwitching
-      ) {
+      if (!element || !playback || !store.videoOpen || store.videoSwitching) {
         return;
       }
-      syncPreparing(element, playback);
+      if (store.videoPreparing) {
+        syncPreparing(element, playback);
+      } else if (store.videoUsesDaemonAudio && !store.currentIsVideo) {
+        syncPlayingVideo(element, playback);
+      }
     }, 100);
     return () => clearInterval(timer);
   });

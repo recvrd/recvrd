@@ -132,8 +132,11 @@ The video dialog uses native video controls and the media route
 separate audio format, the dialog renders the video picture muted while the
 daemon keeps playing the audio format on the same clock. While the picture
 buffers it is aligned to the daemon position, correcting drift with muted
-seeks or brief muted rate changes. The saved position keeps advancing with
-the daemon audio. A cached file plays with Range seeks. A remote format
+seeks or brief muted rate changes. A small lead compensates audio/video codec
+priming and display latency. While the dialog stays open the picture keeps
+checking against the daemon clock and silently seeks if it drifts. The saved
+position keeps advancing with the daemon audio. A cached file plays with Range
+seeks. A remote format
 redirects to its source. The web UI queues a cache download when the provider
 mode is *Download* or *Stream + cache* and the user is online. The video
 dialog shows a clear error when playback fails.
