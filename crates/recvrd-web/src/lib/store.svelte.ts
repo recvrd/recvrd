@@ -140,7 +140,7 @@ const DEFAULT_SEARCH_DEBOUNCE = 250;
 
 /// Fade the video element down before removing it while the daemon audio
 /// fades back in, so closing video does not click.
-const VIDEO_AUDIO_FADE_MS = 40;
+const VIDEO_AUDIO_FADE_MS = 24;
 const VIDEO_AUDIO_FADE_STEP_MS = 4;
 
 /// How often the playback watchdog checks for stalled events.

@@ -11,12 +11,12 @@
   /// hands over to it. A smaller gap than this is inaudible.
   const PLAYING_TOLERANCE_SECS = 0.02;
   const PAUSED_TOLERANCE_SECS = 0.02;
-  const STABLE_MS = 150;
+  const STABLE_MS = 60;
   /// Larger drift is fixed with a seek instead of playing faster or slower.
   const COARSE_SEEK_SECS = 1.5;
-  /// Muted catch-up speed: correct the drift over this window, up to 40%.
-  const RATE_CATCHUP_SECS = 0.3;
-  const MAX_RATE_ADJUST = 0.4;
+  /// Muted catch-up speed: correct the drift over this window, up to 50%.
+  const RATE_CATCHUP_SECS = 0.2;
+  const MAX_RATE_ADJUST = 0.5;
   /// First quality guess for how long a remote Range seek takes. Later
   /// seeks learn the real duration from the seeked event.
   const INITIAL_SEEK_SECS = 0.15;
@@ -35,6 +35,7 @@
   let seekEstimateSecs = INITIAL_SEEK_SECS;
   let fadeTimer: ReturnType<typeof setTimeout> | null = null;
   let fadedElement: HTMLVideoElement | null = null;
+  let warmedElement: HTMLVideoElement | null = null;
 
   function notePlayback(
     playback: PlaybackSnapshot,
@@ -178,7 +179,9 @@
     playback: PlaybackSnapshot,
   ): void {
     notePlayback(playback);
-    setMuted(element, true);
+    if (warmedElement !== element) {
+      setMuted(element, true);
+    }
     if (element.readyState < 1) {
       setRate(element, 1);
       return;
@@ -188,6 +191,18 @@
       if (element.paused && !element.ended) attemptPlay(element);
     } else if (!element.paused) {
       attemptPause(element);
+    }
+    if (
+      warmedElement !== element &&
+      element.readyState >= 3 &&
+      !element.paused &&
+      !element.ended
+    ) {
+      // Start the video audio pipeline silently so the handoff does not
+      // wait for the browser to spin it up.
+      setVolume(element, 0);
+      setMuted(element, false);
+      warmedElement = element;
     }
     if (element.seeking || seekPending) {
       stableSince = null;
@@ -245,6 +260,7 @@
       const playback = store.status?.playback;
       if (!playback) return;
       notePlayback(playback);
+      setVolume(element, 0);
       setMuted(element, true);
       setRate(element, 1);
       const target = targetPosition(playback);
@@ -331,6 +347,9 @@
     seekPending = false;
     seekStartedAt = 0;
     seekEstimateSecs = INITIAL_SEEK_SECS;
+    cancelFade();
+    fadedElement = null;
+    warmedElement = null;
   });
 
   $effect(() => {
@@ -341,8 +360,8 @@
     if (preparing) {
       cancelFade();
       fadedElement = null;
-      setVolume(element, volume);
-      setMuted(element, true);
+      setVolume(element, 0);
+      if (warmedElement !== element) setMuted(element, true);
       return;
     }
     setRate(element, 1);

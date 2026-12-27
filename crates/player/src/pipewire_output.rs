@@ -26,10 +26,10 @@ use common_structs::SampleFormat;
 const CHANNELS: usize = 2;
 const RING_SECONDS: usize = 1;
 /// Output buffer size in frames. Small buffers keep mute and flush latency low.
-const BUFFER_FRAMES: usize = 1024;
+const BUFFER_FRAMES: usize = 512;
 /// Output gain changes ramp over this long so mute and volume changes do
 /// not click.
-const FADE_SECONDS: f32 = 0.012;
+const FADE_SECONDS: f32 = 0.008;
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The bytes in one sample of the output format.
@@ -515,7 +515,7 @@ fn run(
             *pw::keys::MEDIA_CATEGORY => "Playback",
             *pw::keys::AUDIO_CHANNELS => "2",
             *pw::keys::NODE_NAME => "recvrd",
-            *pw::keys::NODE_LATENCY => "1024/48000",
+            *pw::keys::NODE_LATENCY => "512/48000",
         },
     ) {
         Ok(stream) => stream,
