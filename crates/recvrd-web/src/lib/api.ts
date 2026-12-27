@@ -8,6 +8,7 @@ import type { HistoryEntry } from '@api/HistoryEntry';
 import type { OkResponse } from '@api/OkResponse';
 import type { OfflineRequest } from '@api/OfflineRequest';
 import type { OpmlImportResult } from '@api/OpmlImportResult';
+import type { MuteRequest } from '@api/MuteRequest';
 import type { PlayFormatRequest } from '@api/PlayFormatRequest';
 import type { PlayTrackRequest } from '@api/PlayTrackRequest';
 import type { PlaybackMode } from '@api/PlaybackMode';
@@ -80,6 +81,7 @@ export interface RecvrdApi {
     formatId: string,
     options?: { position_secs?: number; play?: boolean },
   ): Promise<Status>;
+  muteOutput(muted: boolean): Promise<Status>;
   queueAdd(track: Track, position?: QueuePosition): Promise<Queue>;
   queueRemove(index: number): Promise<Queue>;
   queueReorder(from: number, to: number): Promise<Queue>;
@@ -305,6 +307,8 @@ export function createApi(baseUrl = ''): RecvrdApi {
       if (options?.play !== undefined) body.play = options.play;
       return post<Status>('/api/play/format', body);
     },
+    muteOutput: (muted) =>
+      post<Status>('/api/mute', { muted } satisfies MuteRequest),
     queueAdd: (track, position) => post<Queue>('/api/queue', { track, position }),
     queueRemove: (index) => post<Queue>('/api/queue/remove', { index }),
     queueReorder: (from, to) => post<Queue>('/api/queue/reorder', { from, to }),

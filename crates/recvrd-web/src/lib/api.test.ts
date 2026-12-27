@@ -77,6 +77,34 @@ describe('api client', () => {
     );
   });
 
+  it('mutes and restores the daemon output', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify(makeStatus()), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApi();
+
+    await api.muteOutput(true);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/mute',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ muted: true }),
+      }),
+    );
+    await api.muteOutput(false);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/mute',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ muted: false }),
+      }),
+    );
+  });
+
   it('encodes search queries and playlist ids', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
       new Response(JSON.stringify({ tracks: [], playlists: [] }), {

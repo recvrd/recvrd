@@ -17,13 +17,22 @@ enum AudioCommand {
         reply: mpsc::SyncSender<Result<(), String>>,
     },
     Pause,
-    Resume,
+    Resume {
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
     Stop,
     Seek {
         position: Duration,
         reply: mpsc::SyncSender<Result<(), String>>,
     },
-    Volume(u8),
+    Volume {
+        volume: u8,
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
+    Mute {
+        muted: bool,
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
 }
 
 /// Delay before the audio thread retries a dead output stream.
@@ -120,6 +129,7 @@ impl RodioSink {
             .spawn(move || {
                 let (error_tx, error_rx) = flume::unbounded();
                 let mut volume = initial_volume.min(100);
+                let mut muted = false;
                 let mut player = match Player::new(error_tx.clone(), PlayerOptions::new(volume).with_audio(sample_rate, format)) {
                     Ok(player) => Some(player),
                     Err(error) => {
@@ -152,8 +162,9 @@ impl RodioSink {
                         Ok(AudioCommand::Play { source, reply }) => {
                             if player.is_none() {
                                 match Player::new(error_tx.clone(), PlayerOptions::new(volume).with_audio(sample_rate, format)) {
-                                    Ok(new_player) => {
+                                    Ok(mut new_player) => {
                                         log::info!("audio output available");
+                                        new_player.set_output_muted(muted);
                                         player = Some(new_player);
                                         retry_at = None;
                                         retry_delay = STREAM_RETRY_DELAY;
@@ -204,10 +215,11 @@ impl RodioSink {
                                 player.pause();
                             }
                         }
-                        Ok(AudioCommand::Resume) => {
+                        Ok(AudioCommand::Resume { reply }) => {
                             if let Some(player) = player.as_mut() {
                                 player.resume();
                             }
+                            let _ = reply.send(Ok(()));
                         }
                         Ok(AudioCommand::Stop) => {
                             if let Some(player) = player.as_mut() {
@@ -234,11 +246,22 @@ impl RodioSink {
                                 }
                             }
                         }
-                        Ok(AudioCommand::Volume(new_volume)) => {
+                        Ok(AudioCommand::Volume {
+                            volume: new_volume,
+                            reply,
+                        }) => {
                             volume = new_volume;
                             if let Some(player) = player.as_mut() {
                                 player.set_volume(volume as i32);
                             }
+                            let _ = reply.send(Ok(()));
+                        }
+                        Ok(AudioCommand::Mute { muted: new_muted, reply }) => {
+                            muted = new_muted;
+                            if let Some(player) = player.as_mut() {
+                                player.set_output_muted(muted);
+                            }
+                            let _ = reply.send(Ok(()));
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             if playing && player.as_ref().is_some_and(Player::is_finished) {
@@ -250,8 +273,9 @@ impl RodioSink {
                                 && Instant::now() >= when
                             {
                                 match Player::new(error_tx.clone(), PlayerOptions::new(volume).with_audio(sample_rate, format)) {
-                                    Ok(new_player) => {
+                                    Ok(mut new_player) => {
                                         log::info!("audio output available");
+                                        new_player.set_output_muted(muted);
                                         player = Some(new_player);
                                         retry_at = None;
                                         retry_delay = STREAM_RETRY_DELAY;
@@ -321,7 +345,19 @@ impl AudioSink for RodioSink {
     }
 
     fn resume(&mut self) -> Result<(), Self::Error> {
-        self.send(AudioCommand::Resume)
+        let (reply, response) = mpsc::sync_channel(1);
+        self.send(AudioCommand::Resume { reply })?;
+        match wait_for_audio_reply(&response, Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(message)) => Err(std::io::Error::other(message)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "audio resume timed out",
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(std::io::Error::other("audio thread stopped"))
+            }
+        }
     }
 
     fn stop(&mut self) -> Result<(), Self::Error> {
@@ -345,7 +381,35 @@ impl AudioSink for RodioSink {
     }
 
     fn set_volume(&mut self, volume: u8) -> Result<(), Self::Error> {
-        self.send(AudioCommand::Volume(volume))
+        let (reply, response) = mpsc::sync_channel(1);
+        self.send(AudioCommand::Volume { volume, reply })?;
+        match wait_for_audio_reply(&response, Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(message)) => Err(std::io::Error::other(message)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "audio volume update timed out",
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(std::io::Error::other("audio thread stopped"))
+            }
+        }
+    }
+
+    fn set_output_muted(&mut self, muted: bool) -> Result<(), Self::Error> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.send(AudioCommand::Mute { muted, reply })?;
+        match wait_for_audio_reply(&response, Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(message)) => Err(std::io::Error::other(message)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "audio mute update timed out",
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(std::io::Error::other("audio thread stopped"))
+            }
+        }
     }
 
     fn duration(&self) -> Option<Duration> {

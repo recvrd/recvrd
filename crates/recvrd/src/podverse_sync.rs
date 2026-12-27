@@ -388,6 +388,9 @@ mod tests {
         fn set_volume(&mut self, _volume: u8) -> Result<(), Self::Error> {
             Ok(())
         }
+        fn set_output_muted(&mut self, _muted: bool) -> Result<(), Self::Error> {
+            Ok(())
+        }
     }
 
     fn podverse_track() -> Track {

@@ -380,9 +380,10 @@ describe('LibraryView', () => {
     );
     await tick();
     expect(store.videoOpen).toBe(true);
+    expect(store.videoPreparing).toBe(true);
     expect(store.videoUrl).toBe('/api/tracks/rss/v1/media?format=video-1080p');
     expect(api.playTrack).toHaveBeenCalledOnce();
-    expect(vi.mocked(api.playTrack).mock.calls[0][0].source?.kind).toBe('video');
+    expect(vi.mocked(api.playTrack).mock.calls[0][0].source?.kind).toBe('audio');
     expect(api.pause).not.toHaveBeenCalled();
   });
 

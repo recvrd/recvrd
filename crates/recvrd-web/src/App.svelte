@@ -83,7 +83,31 @@
       nextTrack: () => void store.next(),
     });
 
+    const isTextEntry = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target.isContentEditable) return true;
+      const tag = target.tagName.toLowerCase();
+      if (tag === 'textarea') return true;
+      if (tag === 'input') {
+        const type = (target as HTMLInputElement).type;
+        return !['range', 'checkbox', 'radio', 'button', 'submit', 'reset'].includes(type);
+      }
+      return false;
+    };
+
     const onKeydown = (event: KeyboardEvent) => {
+      if (
+        (store.fullPlayerOpen || store.videoOpen) &&
+        event.key === ' ' &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !isTextEntry(event.target)
+      ) {
+        event.preventDefault();
+        void store.togglePlayback();
+        return;
+      }
       keymap.handle(event, {
         overlayOpen:
           store.searchOpen ||
