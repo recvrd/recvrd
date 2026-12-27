@@ -21,9 +21,10 @@
   /// seeks learn the real duration from the seeked event.
   const INITIAL_SEEK_SECS = 0.15;
   /// MP3 audio decoders and MP4/AAC video decoders prime differently, so
-  /// align the picture slightly ahead of the daemon clock. This also covers
-  /// the output and display pipeline latency.
-  const VIDEO_SYNC_LEAD_SECS = 0.045;
+  /// align the picture slightly ahead of the daemon clock. The measured
+  /// ~43 ms codec offset minus the ~21 ms PipeWire output delay leaves a
+  /// net lead of about 21 ms.
+  const VIDEO_SYNC_LEAD_SECS = 0.021;
   /// Correct picture drift silently once it becomes visible. The daemon
   /// audio is never touched.
   const PLAYING_DRIFT_SECS = 0.1;
