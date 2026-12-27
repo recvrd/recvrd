@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { beforeEach, describe, expect, it } from 'vitest';
 import App from '../App.svelte';
@@ -9,6 +9,7 @@ import {
   makePlaylist,
   makePlaylistDetail,
   makeProviderInfo,
+  makeStatus,
   makeTrack,
 } from '../test/fixtures';
 
@@ -154,6 +155,42 @@ describe('App shell', () => {
     render(App, { props: { store } });
     await screen.findByRole('heading', { level: 2, name: 'Playlist p1' });
     expect(screen.queryByLabelText('Playback mode')).not.toBeInTheDocument();
+  });
+
+  it('toggles playback with Space in the full player', async () => {
+    const { api, store } = setup();
+    render(App, { props: { store } });
+
+    await screen.findByRole('heading', { level: 2, name: 'Playlist p1' });
+    store.status = makeStatus({
+      playback: {
+        ...makeStatus().playback,
+        state: 'playing',
+        current: makeTrack('v1'),
+        position_secs: 10,
+      },
+    });
+    store.fullPlayerOpen = true;
+    await tick();
+
+    const dialog = screen.getByRole('dialog', { name: 'Full player' });
+    const pause = within(dialog).getByRole('button', { name: 'Pause' });
+    pause.focus();
+    const pauseKey = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(pauseKey);
+    await tick();
+    expect(api.pause).toHaveBeenCalledOnce();
+    expect(pauseKey.defaultPrevented).toBe(true);
+
+    const range = within(dialog).getAllByRole('slider')[0];
+    range.focus();
+    await fireEvent.keyDown(range, { key: ' ' });
+    await tick();
+    expect(api.resume).toHaveBeenCalledOnce();
   });
 
   it('closes the full player with Escape', async () => {
