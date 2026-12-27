@@ -11,7 +11,8 @@
   video.
 - Use low-latency PipeWire output buffers and apply volume and output mute in
   the output callback, so mute, unmute and volume changes are prompt and never
-  drop buffered audio.
+  drop buffered audio. Fade the daemon output and video element during the
+  handoff so switching does not click.
 
 ## 0.9.0 — 2026-12-26
 

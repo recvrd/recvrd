@@ -142,7 +142,9 @@ download when the provider mode is *Download* or *Stream + cache* and the user
 is online. The video dialog shows a clear error when playback fails.
 
 Closing the dialog unmutes the daemon audio and hides the video. The audio
-source is already playing, so the handoff has no pause or seek. Selecting an
+source is already playing, so the handoff has no pause or seek. Both the daemon
+output and the video element fade briefly at the handoff so switching does not
+click. Selecting an
 audio format does the same. Native video play, pause and seek controls update
 the daemon transport while the daemon output is muted. Closing the dialog
 returns to the full player when it was open before the video. When a video

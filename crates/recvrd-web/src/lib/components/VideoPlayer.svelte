@@ -20,6 +20,9 @@
   /// First quality guess for how long a remote Range seek takes. Later
   /// seeks learn the real duration from the seeked event.
   const INITIAL_SEEK_SECS = 0.15;
+  /// Fade the video audio in when the daemon output fades out.
+  const VIDEO_FADE_MS = 16;
+  const VIDEO_FADE_STEP_MS = 4;
 
   let basePosition = 0;
   let baseAt = 0;
@@ -30,6 +33,8 @@
   let seekPending = false;
   let seekStartedAt = 0;
   let seekEstimateSecs = INITIAL_SEEK_SECS;
+  let fadeTimer: ReturnType<typeof setTimeout> | null = null;
+  let fadedElement: HTMLVideoElement | null = null;
 
   function notePlayback(
     playback: PlaybackSnapshot,
@@ -57,6 +62,44 @@
     } catch {
       // Ignore media property errors.
     }
+  }
+
+  function setVolume(element: HTMLVideoElement, volume: number): void {
+    try {
+      element.volume = Math.max(0, Math.min(1, volume));
+    } catch {
+      // Ignore media property errors.
+    }
+  }
+
+  function cancelFade(): void {
+    if (fadeTimer !== null) {
+      clearTimeout(fadeTimer);
+      fadeTimer = null;
+    }
+  }
+
+  function fadeInVideoAudio(element: HTMLVideoElement): void {
+    cancelFade();
+    setVolume(element, 0);
+    setMuted(element, false);
+    const steps = Math.max(
+      1,
+      Math.round(VIDEO_FADE_MS / VIDEO_FADE_STEP_MS),
+    );
+    let step = 0;
+    const tick = () => {
+      fadeTimer = null;
+      if (store.isVideoReturning || store.videoPreparing || !store.videoOpen) {
+        return;
+      }
+      step += 1;
+      const target = Math.max(0, Math.min(1, store.volume / 100));
+      setVolume(element, target * (step / steps));
+      if (step >= steps) return;
+      fadeTimer = setTimeout(tick, VIDEO_FADE_STEP_MS);
+    };
+    fadeTimer = setTimeout(tick, VIDEO_FADE_STEP_MS);
   }
 
   function setRate(element: HTMLVideoElement, rate: number): void {
@@ -293,24 +336,33 @@
   $effect(() => {
     const element = video;
     if (!element) return;
-    try {
-      element.volume = Math.max(0, Math.min(1, store.volume / 100));
-    } catch {
-      // jsdom does not implement the media volume property.
+    const preparing = store.videoPreparing;
+    const volume = Math.max(0, Math.min(1, store.volume / 100));
+    if (preparing) {
+      cancelFade();
+      fadedElement = null;
+      setVolume(element, volume);
+      setMuted(element, true);
+      return;
     }
-    setMuted(element, store.videoPreparing);
-    if (!store.videoPreparing) {
-      setRate(element, 1);
-      if (
-        store.videoPlaying &&
-        element.readyState >= 1 &&
-        element.paused &&
-        !element.ended
-      ) {
-        attemptPlay(element);
-      }
+    setRate(element, 1);
+    if (fadedElement !== element) {
+      fadedElement = element;
+      fadeInVideoAudio(element);
+    } else if (fadeTimer === null) {
+      setVolume(element, volume);
+    }
+    if (
+      store.videoPlaying &&
+      element.readyState >= 1 &&
+      element.paused &&
+      !element.ended
+    ) {
+      attemptPlay(element);
     }
   });
+
+  $effect(() => () => cancelFade());
 
   $effect(() => {
     const playback = store.status?.playback;
@@ -374,7 +426,6 @@
       <!-- svelte-ignore a11y_media_has_caption -->
       <video
         bind:this={video}
-        muted={store.videoPreparing}
         controls={!store.videoPreparing}
         autoplay={store.videoPlaying && !store.videoPreparing}
         playsinline

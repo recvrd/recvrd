@@ -138,6 +138,11 @@ interface TrackLikeState {
 const DEFAULT_TOAST_TTL = 6000;
 const DEFAULT_SEARCH_DEBOUNCE = 250;
 
+/// Fade the video element down before removing it while the daemon audio
+/// fades back in, so closing video does not click.
+const VIDEO_AUDIO_FADE_MS = 40;
+const VIDEO_AUDIO_FADE_STEP_MS = 4;
+
 /// How often the playback watchdog checks for stalled events.
 const PLAYBACK_WATCH_INTERVAL_MS = 1000;
 /// Silence after which a playing track re-reads its position from the daemon.
@@ -1357,6 +1362,10 @@ export class AppStore {
     return this.selectedFormatId(track);
   }
 
+  get isVideoReturning(): boolean {
+    return this.videoReturning;
+  }
+
   attachVideoElement(element: HTMLVideoElement | null): void {
     this.videoElement = element;
   }
@@ -1554,6 +1563,32 @@ export class AppStore {
     }
   }
 
+  private async fadeVideoAudioOut(): Promise<void> {
+    const element = this.videoElement;
+    if (!element || element.paused || element.ended) return;
+    let current = 0;
+    try {
+      current = Number.isFinite(element.volume) ? element.volume : 0;
+    } catch {
+      return;
+    }
+    if (current <= 0) return;
+    const steps = Math.max(
+      1,
+      Math.round(VIDEO_AUDIO_FADE_MS / VIDEO_AUDIO_FADE_STEP_MS),
+    );
+    const delay = VIDEO_AUDIO_FADE_MS / steps;
+    const timeout = this.options.setTimeoutFn ?? setTimeout;
+    for (let step = 1; step <= steps; step += 1) {
+      try {
+        element.volume = Math.max(0, current * (1 - step / steps));
+      } catch {
+        return;
+      }
+      await new Promise<void>((resolve) => timeout(resolve, delay));
+    }
+  }
+
   private async returnToAudio(
     formatId: string,
     position: number,
@@ -1561,6 +1596,11 @@ export class AppStore {
   ): Promise<void> {
     if (this.videoReturning || this.videoSwitching) return;
     this.videoReturning = true;
+    const videoAudible =
+      this.audioMutedForVideo &&
+      this.videoElement !== null &&
+      !this.videoElement.paused &&
+      !this.videoElement.ended;
     try {
       const track = this.currentTrack;
       const selected = track ? this.selectedFormatId(track) : null;
@@ -1584,6 +1624,8 @@ export class AppStore {
         }
         status = await this.api.muteOutput(false);
       }
+      this.audioMutedForVideo = false;
+      if (videoAudible) await this.fadeVideoAudioOut();
       this.hideVideo();
       this.applyStatus(status);
       await this.refreshQueue();

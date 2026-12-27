@@ -27,6 +27,9 @@ const CHANNELS: usize = 2;
 const RING_SECONDS: usize = 1;
 /// Output buffer size in frames. Small buffers keep mute and flush latency low.
 const BUFFER_FRAMES: usize = 1024;
+/// Output gain changes ramp over this long so mute and volume changes do
+/// not click.
+const FADE_SECONDS: f32 = 0.012;
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The bytes in one sample of the output format.
@@ -337,6 +340,11 @@ struct StreamData {
     flush: u64,
     pending: Option<f32>,
     scratch: Vec<f32>,
+    gain: f32,
+    gain_target: f32,
+    gain_fade_remaining: u32,
+    gain_fade_step: f32,
+    gain_ready: bool,
 }
 
 impl StreamData {
@@ -491,6 +499,11 @@ fn run(
         flush: 0,
         pending: None,
         scratch: vec![0.0; ring_samples],
+        gain: 0.0,
+        gain_target: 0.0,
+        gain_fade_remaining: 0,
+        gain_fade_step: 0.0,
+        gain_ready: false,
     };
 
     let stream = match pw::stream::StreamBox::new(
@@ -746,6 +759,27 @@ fn write_samples(data: &mut StreamData, slice: &mut [u8]) -> (bool, bool, usize)
     let paused = data.shared.paused.load(Ordering::Acquire);
     let epoch = data.shared.flush_epoch.load(Ordering::Acquire);
     let flushed = epoch != data.flush;
+    let target_gain = if data.shared.muted.load(Ordering::Acquire) {
+        0.0
+    } else {
+        data.shared.volume.load(Ordering::Acquire) as f32 / 100.0
+    };
+    let fade_frames = (data.shared.sample_rate as f32 * FADE_SECONDS)
+        .round()
+        .max(1.0) as u32;
+    if !data.gain_ready {
+        data.gain = target_gain;
+        data.gain_target = target_gain;
+        data.gain_ready = true;
+    } else if data.gain_target != target_gain {
+        data.gain_target = target_gain;
+        data.gain_fade_remaining = fade_frames;
+        data.gain_fade_step = (target_gain - data.gain) / fade_frames as f32;
+    }
+    if paused {
+        data.gain = target_gain;
+        data.gain_fade_remaining = 0;
+    }
 
     if flushed {
         data.drain();
@@ -785,14 +819,21 @@ fn write_samples(data: &mut StreamData, slice: &mut [u8]) -> (bool, bool, usize)
 
     let frames_to_write = written_samples / CHANNELS;
 
-    let gain = if data.shared.muted.load(Ordering::Acquire) {
-        0.0
-    } else {
-        data.shared.volume.load(Ordering::Relaxed) as f32 / 100.0
-    };
-    if gain != 1.0 {
-        for sample in &mut data.scratch[..written_samples] {
-            *sample *= gain;
+    if frames_to_write > 0 {
+        for frame in 0..frames_to_write {
+            if data.gain_fade_remaining > 0 {
+                data.gain += data.gain_fade_step;
+                data.gain_fade_remaining -= 1;
+                if data.gain_fade_remaining == 0 {
+                    data.gain = data.gain_target;
+                }
+            }
+            let gain = data.gain;
+            if gain != 1.0 {
+                let base = frame * CHANNELS;
+                data.scratch[base] *= gain;
+                data.scratch[base + 1] *= gain;
+            }
         }
     }
 
@@ -1143,6 +1184,46 @@ mod tests {
     }
 
     #[test]
+    fn mute_fades_out_and_unmute_fades_in() {
+        let (mut producer, mut data) = stream_data();
+        let mut slice = vec![0; 8 * frame_bytes(SampleFormat::F32)];
+        for _ in 0..16 {
+            producer.push(1.0).unwrap();
+        }
+        write_samples(&mut data, &mut slice);
+        assert_eq!(sample_at(&slice, 0), 1.0);
+
+        data.shared.muted.store(true, Ordering::Release);
+        for _ in 0..16 {
+            producer.push(1.0).unwrap();
+        }
+        write_samples(&mut data, &mut slice);
+        let first = sample_at(&slice, 0);
+        let last = sample_at(&slice, 14);
+        assert!(first > 0.0 && first < 1.0, "first muted sample {first}");
+        assert!(last < first, "gain should fall: {first} -> {last}");
+
+        // Run the fade to silence.
+        for _ in 0..100 {
+            for _ in 0..16 {
+                producer.push(1.0).unwrap();
+            }
+            write_samples(&mut data, &mut slice);
+        }
+        assert_eq!(data.gain, 0.0);
+        assert_eq!(sample_at(&slice, 0), 0.0);
+        assert!(data.shared.muted.load(Ordering::Acquire));
+
+        data.shared.muted.store(false, Ordering::Release);
+        for _ in 0..16 {
+            producer.push(1.0).unwrap();
+        }
+        write_samples(&mut data, &mut slice);
+        let first = sample_at(&slice, 0);
+        assert!(first > 0.0 && first < 1.0, "first unmuted sample {first}");
+    }
+
+    #[test]
     fn write_samples_holds_an_odd_sample_for_the_next_buffer() {
         let (mut producer, mut data) = stream_data();
         for sample in [0.25, -0.5, 0.75] {
@@ -1259,6 +1340,11 @@ mod tests {
             flush: 0,
             pending: None,
             scratch: vec![0.0; 16],
+            gain: 0.0,
+            gain_target: 0.0,
+            gain_fade_remaining: 0,
+            gain_fade_step: 0.0,
+            gain_ready: false,
         };
 
         report_stream_failure(
@@ -1312,6 +1398,11 @@ mod tests {
             flush: 0,
             pending: None,
             scratch: vec![0.0; 16],
+            gain: 0.0,
+            gain_target: 0.0,
+            gain_fade_remaining: 0,
+            gain_fade_step: 0.0,
+            gain_ready: false,
         };
 
         (producer, data)

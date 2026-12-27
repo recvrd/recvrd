@@ -2164,6 +2164,41 @@ describe('AppStore', () => {
     store.dispose();
   });
 
+  it('fades the video audio out before closing it', async () => {
+    const track = makeFormattedTrack('v1');
+    const initial = makeStatus({
+      playback: {
+        ...makeStatus().playback,
+        state: 'playing',
+        current: track,
+        position_secs: 10,
+      },
+    });
+    const api = makeApi({}, makeQueue([track]), initial);
+    const store = new AppStore(api);
+    store.status = initial;
+    store.queue = makeQueue([track]);
+    const element = {
+      volume: 0.5,
+      paused: false,
+      ended: false,
+    } as unknown as HTMLVideoElement;
+    store.attachVideoElement(element);
+
+    await store.selectCurrentFormat('video-1080p');
+    await store.finishVideoHandoff(10);
+    element.volume = 0.5;
+    const closing = store.closeVideo();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(60);
+    await closing;
+
+    expect(store.videoOpen).toBe(false);
+    expect(element.volume).toBe(0);
+    expect(api.muteOutput).toHaveBeenLastCalledWith(false);
+    store.dispose();
+  });
+
   it('returns to the full player after closing video', async () => {
     const track = makeFormattedTrack('v1');
     const initial = makeStatus({
