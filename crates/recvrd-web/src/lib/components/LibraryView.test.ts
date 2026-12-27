@@ -381,7 +381,9 @@ describe('LibraryView', () => {
     await tick();
     expect(store.videoOpen).toBe(true);
     expect(store.videoUrl).toBe('/api/tracks/rss/v1/media?format=video-1080p');
-    expect(api.playTrack).not.toHaveBeenCalled();
+    expect(api.playTrack).toHaveBeenCalledOnce();
+    expect(vi.mocked(api.playTrack).mock.calls[0][0].source?.kind).toBe('video');
+    expect(api.pause).not.toHaveBeenCalled();
   });
 
   it('checks like capability per track in a local playlist', async () => {

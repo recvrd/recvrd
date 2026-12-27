@@ -494,6 +494,34 @@ impl Queue {
         }
     }
 
+    /// Replace the active media source of every queue item with `key`.
+    /// The track formats stay on the track. Return true when a source
+    /// changed.
+    pub fn set_track_source(&mut self, key: &TrackKey, source: TrackSource) -> bool {
+        let mut changed = false;
+        for item in &mut self.items {
+            if item.track.key() == *key {
+                let next = Box::new(source.clone());
+                if item.track.source.as_deref() != Some(next.as_ref()) {
+                    item.track.source = Some(next);
+                    changed = true;
+                }
+            }
+        }
+        if let Some(original) = &mut self.original {
+            for item in original {
+                if item.track.key() == *key {
+                    let next = Box::new(source.clone());
+                    if item.track.source.as_deref() != Some(next.as_ref()) {
+                        item.track.source = Some(next);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     pub fn set_download_status(&mut self, key: &TrackKey, status: MusicDownloadStatus) -> bool {
         let mut changed = false;
         for item in &mut self.items {

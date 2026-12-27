@@ -1982,12 +1982,21 @@ describe('AppStore', () => {
     expect(store.videoFormat?.id).toBe('video-1080p');
     expect(store.videoUrl).toBe('/api/tracks/rss/v1/media?format=video-1080p');
     expect(api.playTrack).toHaveBeenCalledOnce();
-    expect(api.pause).toHaveBeenCalledOnce();
+    expect(api.selectFormat).toHaveBeenCalledWith('video-1080p', {
+      position_secs: 0,
+      play: false,
+    });
+    expect(api.pause).not.toHaveBeenCalled();
     expect(api.cacheMedia).toHaveBeenCalledWith('rss', 'v1', 'video-1080p');
 
     store.closeVideo();
     expect(store.videoOpen).toBe(false);
     expect(store.videoUrl).toBeNull();
+    await flushMicrotasks();
+    expect(api.selectFormat).toHaveBeenLastCalledWith('audio', {
+      position_secs: 0,
+      play: true,
+    });
     store.dispose();
   });
 
@@ -2019,6 +2028,98 @@ describe('AppStore', () => {
     store.closeOverlays();
     expect(store.videoOpen).toBe(false);
     expect(store.fullPlayerOpen).toBe(true);
+    store.dispose();
+  });
+
+  it('switches between audio and video formats without replaying the track', async () => {
+    const track = makeFormattedTrack('v1');
+    const initial = makeStatus({
+      playback: {
+        ...makeStatus().playback,
+        state: 'playing',
+        current: track,
+        position_secs: 42,
+      },
+    });
+    const api = makeApi({}, makeQueue([track]), initial);
+    const store = new AppStore(api);
+    store.status = initial;
+    store.queue = makeQueue([track]);
+
+    await store.selectCurrentFormat('video-1080p');
+    expect(api.selectFormat).toHaveBeenCalledWith('video-1080p', {
+      position_secs: 42,
+      play: false,
+    });
+    expect(api.playTrack).not.toHaveBeenCalled();
+    expect(store.videoOpen).toBe(true);
+    expect(store.currentIsVideo).toBe(true);
+    expect(store.videoPlaying).toBe(true);
+    expect(store.currentTrack?.source?.kind).toBe('video');
+    expect(store.status?.playback.position_secs).toBe(42);
+
+    store.updateVideoState(55, true);
+    await store.selectCurrentFormat('audio');
+    expect(api.selectFormat).toHaveBeenLastCalledWith('audio', {
+      position_secs: 55,
+      play: true,
+    });
+    expect(store.videoOpen).toBe(false);
+    expect(store.currentTrack?.source?.kind).toBe('audio');
+    expect(store.status?.playback.position_secs).toBe(55);
+    expect(api.playTrack).not.toHaveBeenCalled();
+    store.dispose();
+  });
+
+  it('returns to audio at the video position when the dialog closes', async () => {
+    const track = makeFormattedTrack('v1');
+    const initial = makeStatus({
+      playback: {
+        ...makeStatus().playback,
+        state: 'playing',
+        current: track,
+        position_secs: 10,
+      },
+    });
+    const api = makeApi({}, makeQueue([track]), initial);
+    const store = new AppStore(api);
+    store.status = initial;
+    store.queue = makeQueue([track]);
+
+    await store.selectCurrentFormat('video-1080p');
+    store.updateVideoState(33, false);
+    store.closeVideo();
+    expect(store.videoOpen).toBe(false);
+    await flushMicrotasks();
+    expect(api.selectFormat).toHaveBeenLastCalledWith('audio', {
+      position_secs: 33,
+      play: false,
+    });
+    expect(store.status?.playback.state).toBe('paused');
+    expect(store.status?.playback.position_secs).toBe(33);
+    expect(store.currentTrack?.source?.kind).toBe('audio');
+    expect(api.playTrack).not.toHaveBeenCalled();
+    store.dispose();
+  });
+
+  it('closes the video dialog when playback moves to another track', async () => {
+    const { store } = setup();
+    await store.init();
+    const track = makeFormattedTrack('v1');
+    store.status = makeStatus({
+      playback: { ...makeStatus().playback, state: 'playing', current: track },
+    });
+    await store.selectCurrentFormat('video-1080p');
+    expect(store.videoOpen).toBe(true);
+    store.handleEvent({
+      type: 'playback',
+      playback: {
+        ...makeStatus().playback,
+        state: 'playing',
+        current: makeTrack('v2'),
+      },
+    });
+    expect(store.videoOpen).toBe(false);
     store.dispose();
   });
 

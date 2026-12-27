@@ -62,6 +62,11 @@
           </div>
         {/if}
         <MediaFormatSelect {store} {track} />
+        {#if store.currentIsVideo && !store.videoOpen}
+          <button class="show-video" onclick={() => store.showVideo()}>
+            Show video
+          </button>
+        {/if}
         <div class="badges">
           {#if sourceLabel}
             <span class="badge source">{sourceLabel}</span>

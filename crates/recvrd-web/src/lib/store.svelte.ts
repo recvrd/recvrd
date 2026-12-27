@@ -233,6 +233,8 @@ export class AppStore {
   videoOpen = $state(false);
   videoTrack = $state<Track | null>(null);
   videoFormat = $state<MediaFormat | null>(null);
+  videoPositionSecs = $state(0);
+  videoPlaying = $state(false);
   podcastFormat = $state<MediaKind>('audio');
   geekStatsOpen = $state(false);
   geekStatsLoading = $state(false);
@@ -1333,6 +1335,16 @@ export class AppStore {
     );
   }
 
+  get currentMediaFormat(): MediaFormat | null {
+    const track = this.currentTrack;
+    if (!track) return null;
+    return this.formatForTrack(track, this.selectedFormatId(track) ?? undefined);
+  }
+
+  get currentIsVideo(): boolean {
+    return this.currentMediaFormat?.source.kind === 'video';
+  }
+
   async playTrack(track: Track, formatId?: string): Promise<void> {
     const formats = track.formats ?? [];
     if (formatId && !formats.some((format) => format.id === formatId)) {
@@ -1340,8 +1352,35 @@ export class AppStore {
       return;
     }
     const format = this.formatForTrack(track, formatId);
+    const current = this.currentTrack;
+    if (
+      current &&
+      current.provider === track.provider &&
+      current.track_id === track.track_id &&
+      format?.id &&
+      formats.length > 0 &&
+      this.selectedFormatId(current) !== format.id
+    ) {
+      if (format.source.kind === 'video') {
+        await this.switchToVideo(format.id, true);
+      } else {
+        await this.selectCurrentFormat(format.id);
+      }
+      return;
+    }
     if (format?.source.kind === 'video') {
-      await this.openVideo(track, format);
+      const selected =
+        formats.length > 0 ? { ...track, source: format.source } : track;
+      try {
+        this.applyStatus(await this.api.playTrack(selected, { play: false }));
+        await this.refreshQueue();
+        const opened = this.currentTrack ?? selected;
+        const openedFormat =
+          opened.formats?.find((entry) => entry.id === format.id) ?? format;
+        await this.openVideo(opened, openedFormat, 0, true);
+      } catch (error) {
+        this.report(error);
+      }
       return;
     }
     const selected =
@@ -1349,23 +1388,33 @@ export class AppStore {
     try {
       this.applyStatus(await this.api.playTrack(selected));
       await this.refreshQueue();
+      if (this.videoOpen) {
+        this.closeVideo();
+      }
     } catch (error) {
       this.report(error);
     }
   }
 
-  async openVideo(track: Track, format: MediaFormat): Promise<void> {
+  async openVideo(
+    track: Track,
+    format: MediaFormat,
+    position?: number,
+    playing?: boolean,
+  ): Promise<void> {
+    const current = this.currentTrack;
+    const sameTrack =
+      current?.provider === track.provider &&
+      current?.track_id === track.track_id;
     this.videoTrack = track;
     this.videoFormat = format;
     this.videoOpen = true;
     this.fullPlayerOpen = false;
-    if (this.status?.playback.state === 'playing') {
-      try {
-        this.applyStatus(await this.api.pause());
-      } catch (error) {
-        this.report(error);
-      }
-    }
+    this.videoPositionSecs =
+      position ?? (sameTrack ? (this.status?.playback.position_secs ?? 0) : 0);
+    this.videoPlaying =
+      playing ??
+      (sameTrack && this.status?.playback.state === 'playing');
     const provider = this.providers.find((entry) => entry.id === track.provider);
     if (
       !this.offline &&
@@ -1380,10 +1429,56 @@ export class AppStore {
     }
   }
 
-  closeVideo(): void {
+  private hideVideo(): void {
     this.videoOpen = false;
     this.videoTrack = null;
     this.videoFormat = null;
+  }
+
+  /// Close the video dialog and return to the audio format at the same
+  /// position.
+  closeVideo(): void {
+    const wasOpen = this.videoOpen;
+    const track = this.currentTrack;
+    const position = this.videoPositionSecs;
+    const playing = this.videoPlaying;
+    this.hideVideo();
+    if (!wasOpen || !track) return;
+    const audio = track.formats?.find((entry) => entry.source.kind === 'audio');
+    if (audio && this.currentIsVideo) {
+      void this.applyFormatSelection(audio.id, position, playing);
+    }
+  }
+
+  updateVideoState(position: number, playing: boolean): void {
+    this.videoPositionSecs =
+      Number.isFinite(position) && position > 0 ? position : 0;
+    this.videoPlaying = playing;
+  }
+
+  /// Finish a video track and advance the daemon queue.
+  videoEnded(): void {
+    const position = this.videoPositionSecs;
+    this.hideVideo();
+    void (async () => {
+      try {
+        this.applyStatus(await this.api.seek(position));
+        this.applyStatus(await this.api.next());
+        await this.refreshQueue();
+      } catch (error) {
+        this.report(error);
+      }
+    })();
+  }
+
+  /// Reopen the video dialog when the current track is already on a
+  /// video format.
+  showVideo(): void {
+    const track = this.currentTrack;
+    const format = this.currentMediaFormat;
+    if (track && format?.source.kind === 'video') {
+      void this.openVideo(track, format);
+    }
   }
 
   setPodcastFormat(kind: MediaKind): void {
@@ -1395,24 +1490,74 @@ export class AppStore {
     }
   }
 
+  private async applyFormatSelection(
+    formatId: string,
+    position?: number,
+    play?: boolean,
+  ): Promise<void> {
+    const options =
+      position !== undefined || play !== undefined
+        ? {
+            ...(position !== undefined ? { position_secs: position } : {}),
+            ...(play !== undefined ? { play } : {}),
+          }
+        : undefined;
+    try {
+      this.applyStatus(await this.api.selectFormat(formatId, options));
+      await this.refreshQueue();
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
+  private async switchToVideo(formatId: string, forcePlay?: boolean): Promise<void> {
+    const track = this.currentTrack;
+    if (!track) return;
+    const format = track.formats?.find((entry) => entry.id === formatId);
+    if (!format) return;
+    const alreadyVideo =
+      this.videoOpen && this.currentMediaFormat?.source.kind === 'video';
+    const position = alreadyVideo
+      ? this.videoPositionSecs
+      : (this.status?.playback.position_secs ?? 0);
+    const playing =
+      forcePlay ??
+      (alreadyVideo
+        ? this.videoPlaying
+        : this.status?.playback.state === 'playing');
+    try {
+      this.applyStatus(
+        await this.api.selectFormat(formatId, {
+          position_secs: position,
+          play: false,
+        }),
+      );
+      await this.refreshQueue();
+      const updated = this.currentTrack ?? { ...track, source: format.source };
+      const selected =
+        updated.formats?.find((entry) => entry.id === formatId) ?? format;
+      await this.openVideo(updated, selected, position, playing);
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
   async selectCurrentFormat(formatId: string): Promise<void> {
     const track = this.currentTrack;
     if (!track) return;
     const format = track.formats?.find((entry) => entry.id === formatId);
     if (!format) return;
     if (format.source.kind === 'video') {
-      await this.openVideo(track, format);
+      await this.switchToVideo(formatId);
       return;
     }
-    if (track.source?.url === format.source.url) return;
-    try {
-      this.applyStatus(
-        await this.api.playTrack({ ...track, source: format.source }),
-      );
-      await this.refreshQueue();
-    } catch (error) {
-      this.report(error);
-    }
+    const leavingVideo =
+      this.videoOpen && this.currentMediaFormat?.source.kind === 'video';
+    const position = leavingVideo ? this.videoPositionSecs : undefined;
+    const play = leavingVideo ? this.videoPlaying : undefined;
+    if (this.videoOpen) this.hideVideo();
+    if (!leavingVideo && this.selectedFormatId(track) === formatId) return;
+    await this.applyFormatSelection(formatId, position, play);
   }
 
   async playPlaylist(
@@ -2115,6 +2260,7 @@ export class AppStore {
         this.queue = event.queue;
         this.volume = event.status.playback.volume;
         this.notePlaybackEvent();
+        this.syncVideoWithPlayback();
         break;
       case 'playback':
         this.patchPlayback(event.playback);
@@ -2213,6 +2359,7 @@ export class AppStore {
     this.volume = status.playback.volume;
     this.bumpStatusGeneration();
     this.updatePlaybackWatch();
+    this.syncVideoWithPlayback();
   }
 
   private patchPlayback(patch: Partial<Status['playback']>): void {
@@ -2224,6 +2371,36 @@ export class AppStore {
     if (patch.volume !== undefined) this.volume = patch.volume;
     this.bumpStatusGeneration();
     this.updatePlaybackWatch();
+    this.syncVideoWithPlayback();
+  }
+
+  private syncVideoWithPlayback(): void {
+    if (!this.videoOpen) return;
+    const track = this.currentTrack;
+    if (!track) {
+      this.hideVideo();
+      return;
+    }
+    if (
+      !this.videoTrack ||
+      track.provider !== this.videoTrack.provider ||
+      track.track_id !== this.videoTrack.track_id
+    ) {
+      this.hideVideo();
+      return;
+    }
+    const format = this.currentMediaFormat;
+    if (!format || format.source.kind !== 'video') {
+      this.hideVideo();
+      return;
+    }
+    if (
+      this.videoFormat?.id !== format.id ||
+      this.videoFormat.source.url !== format.source.url
+    ) {
+      this.videoTrack = track;
+      this.videoFormat = format;
+    }
   }
 
   private report(error: unknown): void {

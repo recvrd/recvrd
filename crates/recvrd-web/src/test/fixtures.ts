@@ -429,12 +429,55 @@ export function makeApi(
       queue = makeQueue(tracks);
       return status;
     }),
-    playTrack: vi.fn(async (track: Track) => {
+    playTrack: vi.fn(async (track: Track, options?: { play?: boolean }) => {
+      const play = options?.play !== false;
       status = makeStatus({
-        playback: { ...status.playback, state: 'playing', current: track },
+        ...status,
+        playback: {
+          ...status.playback,
+          state: play ? 'playing' : 'paused',
+          current: track,
+          position_secs: play ? status.playback.position_secs : 0,
+        },
       });
       return status;
     }),
+    selectFormat: vi.fn(
+      async (
+        formatId: string,
+        options?: { position_secs?: number; play?: boolean },
+      ) => {
+        const current = status.playback.current;
+        const format = current?.formats?.find((entry) => entry.id === formatId);
+        if (current && format) {
+          const updated = { ...current, source: format.source };
+          const state =
+            options?.play === undefined
+              ? status.playback.state
+              : options.play
+                ? 'playing'
+                : 'paused';
+          const position_secs =
+            options?.position_secs === undefined
+              ? status.playback.position_secs
+              : options.position_secs;
+          status = makeStatus({
+            ...status,
+            playback: { ...status.playback, state, current: updated, position_secs },
+          });
+          queue = {
+            ...queue,
+            items: queue.items.map((item) =>
+              item.track.provider === updated.provider &&
+              item.track.track_id === updated.track_id
+                ? { ...item, track: updated }
+                : item,
+            ),
+          };
+        }
+        return status;
+      },
+    ),
     queueAdd: vi.fn(async (track: Track) => {
       queue = {
         ...queue,

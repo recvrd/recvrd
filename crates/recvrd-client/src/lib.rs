@@ -547,7 +547,7 @@ impl DaemonClient {
 
     /// Play one track now.
     pub async fn play_track(&self, track: Track) -> Result<Status, DaemonError> {
-        self.post("/api/play/track", &PlayTrackRequest { track })
+        self.post("/api/play/track", &PlayTrackRequest { track, play: None })
             .await
     }
 

@@ -122,17 +122,27 @@ lists a *Play* action for each format. A badge on the track shows the format
 count.
 
 The now-playing bar and the full player show a *Format* selector for the
-current track. Select a video format to open the video dialog. The dialog uses
-native video controls and the media route
-`GET /api/tracks/{provider}/{track_id}/media?format=...`. A cached file plays
-with Range seeks. A remote format redirects to its source. The web UI queues a
-cache download when the provider mode is *Download* or *Stream + cache* and
-the user is online. The video dialog shows a clear error when playback fails.
+current track. Select a video format to open the video dialog. Select an audio
+format to close it. The daemon switches the current track source in place
+through `POST /api/play/format`. Playback keeps its queue and position, so
+the track does not restart.
 
-Select an audio format to play through the daemon audio output. The daemon
-also streams or caches an MP4 audio track when an API or terminal client
-selects the video format. The web UI owns the video picture. The daemon keeps
-the queue, history and audio state.
+The video dialog uses native video controls and the media route
+`GET /api/tracks/{provider}/{track_id}/media?format=...`. The video element
+plays the format picture and audio together, so they stay in sync. It starts
+at the current playback position. The daemon pauses at the same position while
+the video plays. The video volume follows the daemon volume. A cached file
+plays with Range seeks. A remote format redirects to its source. The web UI
+queues a cache download when the provider mode is *Download* or
+*Stream + cache* and the user is online. The video dialog shows a clear error
+when playback fails.
+
+Closing the dialog switches back to the audio format at the video position.
+The audio continues from there if the video was playing. Selecting an audio
+format does the same. When a video ends, the web UI advances to the next
+track. Playback moving to another track closes the dialog. The now-playing bar
+and the full player show a *Show video* button when the current track format
+is a video format. The daemon keeps the queue, history and audio state.
 
 With the TIDAL provider configured, it appears last in the selector. A
 banner offers the device login. It shows the verification link and code
