@@ -97,7 +97,7 @@
 
     const onKeydown = (event: KeyboardEvent) => {
       if (
-        store.fullPlayerOpen &&
+        (store.fullPlayerOpen || store.videoOpen) &&
         event.key === ' ' &&
         !event.ctrlKey &&
         !event.altKey &&

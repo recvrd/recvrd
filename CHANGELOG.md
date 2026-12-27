@@ -12,8 +12,8 @@
 - Use low-latency PipeWire output buffers and apply volume and output mute in
   the output callback, with short fades so volume and `POST /api/mute` changes
   are prompt and do not click or drop buffered audio.
-- Toggle playback with Space in the full player even when a range control or
-  transport button has focus.
+- Toggle playback with Space in the full player and video dialog even when a
+  range control or transport button has focus.
 
 ## 0.9.0 — 2026-12-26
 

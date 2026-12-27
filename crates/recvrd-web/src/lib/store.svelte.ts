@@ -1823,6 +1823,24 @@ export class AppStore {
   }
 
   async togglePlayback(): Promise<void> {
+    if (this.videoOpen && !this.videoPreparing && this.videoElement) {
+      const element = this.videoElement;
+      let toggled = false;
+      try {
+        if (element.paused || element.ended) {
+          const result = element.play();
+          if (result && typeof result.catch === 'function') {
+            void result.catch(() => {});
+          }
+        } else {
+          element.pause();
+        }
+        toggled = true;
+      } catch {
+        // Fall through to the daemon transport if the video cannot toggle.
+      }
+      if (toggled) return;
+    }
     const playback = this.status?.playback;
     if (!playback) return;
     if (playback.state === 'stopped' && !playback.current) return;

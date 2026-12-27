@@ -378,29 +378,31 @@
       {#if error}
         <p class="video-error" role="alert">{error}</p>
       {/if}
-      {#if store.videoPreparing}
-        <p class="video-loading" role="status">Buffering video…</p>
-      {/if}
-      <!-- svelte-ignore a11y_media_has_caption -->
-      <video
-        bind:this={video}
-        controls={!store.videoPreparing}
-        autoplay={store.videoPlaying && !store.videoPreparing}
-        playsinline
-        preload="auto"
-        src={store.videoUrl}
-        onloadedmetadata={handleLoadedMetadata}
-        ontimeupdate={reportState}
-        onplay={handlePlay}
-        onpause={handlePause}
-        onseeking={handleSeeking}
-        onseeked={handleSeeked}
-        onvolumechange={handleVolumeChange}
-        onended={handleEnded}
-        onplaying={() => (error = null)}
-        onerror={() =>
-          (error = 'The video could not play. Check the source or offline cache.')}
-      ></video>
+      <div class="video-stage">
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video
+          bind:this={video}
+          controls={!store.videoPreparing}
+          autoplay={store.videoPlaying && !store.videoPreparing}
+          playsinline
+          preload="auto"
+          src={store.videoUrl}
+          onloadedmetadata={handleLoadedMetadata}
+          ontimeupdate={reportState}
+          onplay={handlePlay}
+          onpause={handlePause}
+          onseeking={handleSeeking}
+          onseeked={handleSeeked}
+          onvolumechange={handleVolumeChange}
+          onended={handleEnded}
+          onplaying={() => (error = null)}
+          onerror={() =>
+            (error = 'The video could not play. Check the source or offline cache.')}
+        ></video>
+        {#if store.videoPreparing}
+          <p class="video-loading" role="status">Buffering video…</p>
+        {/if}
+      </div>
     </div>
   </div>
 {/if}
@@ -455,17 +457,38 @@
     padding: 0.1rem 0.55rem;
   }
 
-  video {
+  .video-stage {
+    position: relative;
     width: 100%;
+    aspect-ratio: 16 / 9;
     max-height: 75vh;
-    background: #000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
     border-radius: 4px;
+    background: #000;
+  }
+
+  .video-stage video {
+    width: 100%;
+    height: 100%;
+    max-height: 75vh;
+    object-fit: contain;
+    background: #000;
   }
 
   .video-loading {
+    position: absolute;
+    top: 0.5rem;
+    left: 0.5rem;
     margin: 0;
+    padding: 0.15rem 0.45rem;
+    border-radius: 4px;
+    background: rgb(0 0 0 / 65%);
     color: var(--muted);
     font-size: 0.8rem;
+    pointer-events: none;
   }
 
   .video-error {

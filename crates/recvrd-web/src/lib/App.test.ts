@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App.svelte';
 import { AppStore } from '../lib/store.svelte';
 import {
@@ -191,6 +191,38 @@ describe('App shell', () => {
     await fireEvent.keyDown(range, { key: ' ' });
     await tick();
     expect(api.resume).toHaveBeenCalledOnce();
+  });
+
+  it('toggles the video and daemon with Space in the video dialog', async () => {
+    const { store } = setup();
+    render(App, { props: { store } });
+
+    await screen.findByRole('heading', { level: 2, name: 'Playlist p1' });
+    const element = {
+      paused: true,
+      ended: false,
+      play: vi.fn(async () => {}),
+      pause: vi.fn(),
+    } as unknown as HTMLVideoElement;
+    store.status = makeStatus({
+      playback: {
+        ...makeStatus().playback,
+        state: 'playing',
+        current: makeTrack('v1'),
+      },
+    });
+    store.videoOpen = true;
+    store.videoPreparing = false;
+    store.attachVideoElement(element);
+    await tick();
+
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(element.play).toHaveBeenCalledOnce();
+
+    (element as unknown as { paused: boolean }).paused = false;
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(element.pause).toHaveBeenCalledOnce();
+    store.dispose();
   });
 
   it('closes the full player with Escape', async () => {
